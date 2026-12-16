@@ -1,0 +1,120 @@
+import type { FacetsResponse, Item, ItemFilters } from "../types";
+
+async function handleJson<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<T>;
+}
+
+export async function fetchItems(
+  filters: ItemFilters,
+): Promise<{ items: Item[]; total: number }> {
+  const params = new URLSearchParams();
+  if (filters.q.trim()) params.set("q", filters.q.trim());
+  if (filters.width.trim()) params.set("width", filters.width.trim());
+  if (filters.height.trim()) params.set("height", filters.height.trim());
+  for (const tag of filters.tags) {
+    params.append("tag", tag);
+  }
+  for (const color of filters.colors) {
+    params.append("color", color);
+  }
+  const qs = params.toString();
+  const res = await fetch(qs ? `/api/items?${qs}` : "/api/items");
+  return handleJson<{ items: Item[]; total: number }>(res);
+}
+
+export async function fetchFacets(): Promise<FacetsResponse> {
+  const res = await fetch("/api/facets");
+  return handleJson<FacetsResponse>(res);
+}
+
+export interface CreateItemPayload {
+  file: File;
+  name: string;
+  filename?: string;
+  width: number;
+  height: number;
+  tags: string[];
+  colors: string[];
+}
+
+export async function createItem(
+  payload: CreateItemPayload,
+): Promise<{ item: Item }> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("name", payload.name);
+  if (payload.filename) form.append("filename", payload.filename);
+  form.append("width", String(payload.width));
+  form.append("height", String(payload.height));
+  form.append("tags", JSON.stringify(payload.tags));
+  form.append("colors", JSON.stringify(payload.colors));
+
+  const res = await fetch("/api/items", {
+    method: "POST",
+    body: form,
+  });
+  return handleJson<{ item: Item }>(res);
+}
+
+export interface UpdateItemPayload {
+  id: number;
+  name: string;
+  filename: string;
+  width: number;
+  height: number;
+  tags: string[];
+  colors: string[];
+  file?: File | null;
+}
+
+export async function updateItem(
+  payload: UpdateItemPayload,
+): Promise<{ item: Item }> {
+  if (payload.file) {
+    const form = new FormData();
+    form.append("file", payload.file);
+    form.append("name", payload.name);
+    form.append("filename", payload.filename);
+    form.append("width", String(payload.width));
+    form.append("height", String(payload.height));
+    form.append("tags", JSON.stringify(payload.tags));
+    form.append("colors", JSON.stringify(payload.colors));
+
+    const res = await fetch(`/api/items/${payload.id}`, {
+      method: "PUT",
+      body: form,
+    });
+    return handleJson<{ item: Item }>(res);
+  }
+
+  const res = await fetch(`/api/items/${payload.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: payload.name,
+      filename: payload.filename,
+      width: payload.width,
+      height: payload.height,
+      tags: payload.tags,
+      colors: payload.colors,
+    }),
+  });
+  return handleJson<{ item: Item }>(res);
+}
+
+export async function deleteItem(
+  id: number,
+): Promise<{ deleted: boolean; id: number }> {
+  const res = await fetch(`/api/items/${id}`, { method: "DELETE" });
+  return handleJson<{ deleted: boolean; id: number }>(res);
+}

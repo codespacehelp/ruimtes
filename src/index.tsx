@@ -1,0 +1,13 @@
+import { Hono } from "hono";
+import type { Bindings } from "./types";
+import { apiRoutes } from "./routes/api";
+import { mediaRoutes } from "./routes/media";
+
+const app = new Hono<{ Bindings: Bindings }>();
+
+app.route("/api", apiRoutes);
+app.route("/media", mediaRoutes);
+
+app.get("/api/health", (c) => c.json({ ok: true }));
+
+export default app;

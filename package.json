@@ -1,0 +1,38 @@
+{
+  "name": "ruimtes-beheer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n worker,ui -c cyan,magenta \"wrangler dev\" \"vite build --config admin/vite.config.ts --watch\"",
+    "dev:worker": "wrangler dev",
+    "dev:ui": "vite --config admin/vite.config.ts",
+    "build": "vite build --config admin/vite.config.ts",
+    "deploy": "npm run build && wrangler deploy",
+    "typecheck": "tsc --noEmit && tsc -p admin/tsconfig.json --noEmit",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"admin/src/**/*.{ts,tsx,css}\" \"scripts/**/*.mjs\"",
+    "db:migrate:local": "wrangler d1 execute ruimtes-db --local --file=./schema.sql",
+    "db:migrate:remote": "wrangler d1 execute ruimtes-db --remote --file=./schema.sql",
+    "seed:local": "node scripts/import-excel.mjs --local",
+    "seed:remote": "node scripts/import-excel.mjs --remote"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.66.0",
+    "hono": "^4.7.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "prettier": "^3.5.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "wrangler": "^4.0.0"
+  }
+}

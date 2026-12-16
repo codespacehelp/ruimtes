@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+static/admin/
+.DS_Store
+*.log

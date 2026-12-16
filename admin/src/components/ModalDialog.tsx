@@ -6,6 +6,7 @@ interface ModalDialogProps {
   onClose: () => void;
   title: string;
   titleId: string;
+  headerActions?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -14,6 +15,7 @@ export function ModalDialog({
   onClose,
   title,
   titleId,
+  headerActions,
   children,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -87,14 +89,17 @@ export function ModalDialog({
         <h1 id={titleId} className="modal-title">
           {title}
         </h1>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={() => dialogRef.current?.close()}
-          aria-label="Sluiten"
-        >
-          <X size={18} />
-        </button>
+        <div className="modal-header-actions">
+          {headerActions}
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => dialogRef.current?.close()}
+            aria-label="Sluiten"
+          >
+            <X size={18} />
+          </button>
+        </div>
       </div>
       <div className="modal-body">{children}</div>
     </dialog>

@@ -1,5 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Crop, RotateCcw, Trash2, Upload } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Crop,
+  RotateCcw,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import type {
   FacetsResponse,
   FramingAlign,
@@ -33,6 +42,10 @@ interface ItemModalProps {
   item: Item | null;
   facets: FacetsResponse | undefined;
   onClose: () => void;
+  onNavigate?: (direction: "prev" | "next") => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  positionLabel?: string;
 }
 
 const PREVIEW_MAX_SIDE = 480;
@@ -48,6 +61,10 @@ export function ItemModal({
   item,
   facets,
   onClose,
+  onNavigate,
+  hasPrev = false,
+  hasNext = false,
+  positionLabel,
 }: ItemModalProps) {
   const titleId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -372,6 +389,26 @@ export function ItemModal({
     updateMutation.isPending ||
     deleteMutation.isPending;
 
+  // Keyboard navigation (Left/Right arrows) when not typing in a form input
+  useEffect(() => {
+    if (!open || mode !== "edit" || !onNavigate) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isBusy) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft" && hasPrev) {
+        e.preventDefault();
+        onNavigate("prev");
+      } else if (e.key === "ArrowRight" && hasNext) {
+        e.preventDefault();
+        onNavigate("next");
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, mode, onNavigate, hasPrev, hasNext, isBusy]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -509,12 +546,42 @@ export function ItemModal({
         ? "Nieuw beeld toevoegen"
         : `Bewerk: ${item?.name ?? ""}`;
 
+  const headerNav =
+    mode === "edit" && onNavigate ? (
+      <div className="modal-nav-group" role="group" aria-label="Navigeer tussen beelden">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => onNavigate("prev")}
+          disabled={!hasPrev || isBusy}
+          aria-label="Vorig beeld"
+          title="Vorig beeld (←)"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        {positionLabel && (
+          <span className="modal-nav-pos tabular">{positionLabel}</span>
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => onNavigate("next")}
+          disabled={!hasNext || isBusy}
+          aria-label="Volgend beeld"
+          title="Volgend beeld (→)"
+        >
+          <ChevronRight size={18} />
+        </button>
+      </div>
+    ) : null;
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title={modalTitle}
       titleId={titleId}
+      headerActions={headerNav}
     >
       <input
         ref={fileInputRef}

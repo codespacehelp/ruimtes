@@ -36,6 +36,21 @@ export function App() {
   const totalShown = itemsQuery.data?.total ?? 0;
   const totalAll = facetsQuery.data?.total ?? totalShown;
 
+  const editingIndex = editingItem
+    ? items.findIndex((i) => i.id === editingItem.id)
+    : -1;
+  const hasPrevItem = editingIndex > 0;
+  const hasNextItem = editingIndex >= 0 && editingIndex < items.length - 1;
+  const editingPositionLabel =
+    editingIndex >= 0 ? `${editingIndex + 1} / ${items.length}` : undefined;
+
+  const handleNavigateItem = (direction: "prev" | "next") => {
+    if (editingIndex < 0) return;
+    const target =
+      direction === "prev" ? items[editingIndex - 1] : items[editingIndex + 1];
+    if (target) openEditModal(target);
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -147,6 +162,10 @@ export function App() {
         item={editingItem}
         facets={facetsQuery.data}
         onClose={closeEditModal}
+        onNavigate={handleNavigateItem}
+        hasPrev={hasPrevItem}
+        hasNext={hasNextItem}
+        positionLabel={editingPositionLabel}
       />
     </div>
   );

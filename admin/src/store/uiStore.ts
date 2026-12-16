@@ -3,7 +3,10 @@ import { persist } from "zustand/middleware";
 import type { Item, ItemFilters } from "../types";
 import { DEFAULT_PREVIEW_BG } from "../lib/colors";
 
+export type AppTab = "library" | "mapping";
+
 interface UiState {
+  activeTab: AppTab;
   darkMode: boolean;
   previewBg: string;
   filters: ItemFilters;
@@ -11,6 +14,7 @@ interface UiState {
   createModalOpen: boolean;
   tagsExpanded: boolean;
 
+  setActiveTab: (tab: AppTab) => void;
   toggleDarkMode: () => void;
   setPreviewBg: (previewBg: string) => void;
   setQuery: (q: string) => void;
@@ -38,6 +42,7 @@ const emptyFilters: ItemFilters = {
 export const useUiStore = create<UiState>()(
   persist(
     (set) => ({
+      activeTab: "library",
       darkMode: false,
       previewBg: DEFAULT_PREVIEW_BG,
       filters: emptyFilters,
@@ -45,6 +50,7 @@ export const useUiStore = create<UiState>()(
       createModalOpen: false,
       tagsExpanded: false,
 
+      setActiveTab: (activeTab) => set({ activeTab }),
       toggleDarkMode: () => set((s) => ({ darkMode: !s.darkMode })),
       setPreviewBg: (previewBg) => set({ previewBg }),
       setQuery: (q) => set((s) => ({ filters: { ...s.filters, q } })),
@@ -98,6 +104,7 @@ export const useUiStore = create<UiState>()(
     {
       name: "ruimtes-ui",
       partialize: (state) => ({
+        activeTab: state.activeTab,
         darkMode: state.darkMode,
         previewBg: state.previewBg,
       }),

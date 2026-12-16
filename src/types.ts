@@ -73,3 +73,71 @@ export interface FacetsResponse {
   sizes: SizeFacet[];
   total: number;
 }
+
+export interface QuadPoint {
+  x: number;
+  y: number;
+}
+
+export type QuadCorners = [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
+
+export interface BoxDef {
+  id: string;
+  label?: string;
+  x: number;
+  y: number;
+  quad: QuadCorners;
+}
+
+export interface SetupRow {
+  id: number;
+  name: string;
+  grid_cols: number;
+  grid_rows: number;
+  boxes_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SetupDTO {
+  id: number;
+  name: string;
+  gridCols: number;
+  gridRows: number;
+  boxes: BoxDef[];
+  sceneCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScenePlacement {
+  id: string;
+  itemId: number;
+  x: number;
+  y: number;
+  spanW: number;
+  spanH: number;
+  opacity?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+}
+
+export interface SceneRow {
+  id: number;
+  setup_id: number;
+  name: string;
+  background: string;
+  placements_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SceneDTO {
+  id: number;
+  setupId: number;
+  name: string;
+  background: string;
+  placements: ScenePlacement[];
+  createdAt: string;
+  updatedAt: string;
+}

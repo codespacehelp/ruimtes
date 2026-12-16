@@ -32,3 +32,26 @@ CREATE INDEX IF NOT EXISTS idx_items_size ON items(width, height);
 CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
 CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_item_colors_color ON item_colors(color);
+
+CREATE TABLE IF NOT EXISTS setups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  grid_cols INTEGER NOT NULL DEFAULT 8,
+  grid_rows INTEGER NOT NULL DEFAULT 5,
+  boxes_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS scenes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  setup_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  background TEXT NOT NULL DEFAULT '#000000',
+  placements_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (setup_id) REFERENCES setups(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_scenes_setup_id ON scenes(setup_id);

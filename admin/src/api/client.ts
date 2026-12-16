@@ -1,8 +1,12 @@
 import type {
+  BoxDef,
   FacetsResponse,
   FramingSettings,
   Item,
   ItemFilters,
+  Scene,
+  ScenePlacement,
+  Setup,
 } from "../types";
 
 async function handleJson<T>(res: Response): Promise<T> {
@@ -141,5 +145,93 @@ export async function deleteItem(
   id: number,
 ): Promise<{ deleted: boolean; id: number }> {
   const res = await fetch(`/api/items/${id}`, { method: "DELETE" });
+  return handleJson<{ deleted: boolean; id: number }>(res);
+}
+
+// --- Mapping: Setups & Scenes ---
+
+export async function fetchSetups(): Promise<{ setups: Setup[] }> {
+  const res = await fetch("/api/setups");
+  return handleJson<{ setups: Setup[] }>(res);
+}
+
+export async function fetchSetupDetail(
+  id: number,
+): Promise<{ setup: Setup; scenes: Scene[] }> {
+  const res = await fetch(`/api/setups/${id}`);
+  return handleJson<{ setup: Setup; scenes: Scene[] }>(res);
+}
+
+export async function createSetup(payload: {
+  name: string;
+  gridCols: number;
+  gridRows: number;
+  boxes: BoxDef[];
+}): Promise<{ setup: Setup; scenes: Scene[] }> {
+  const res = await fetch("/api/setups", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<{ setup: Setup; scenes: Scene[] }>(res);
+}
+
+export async function updateSetup(payload: {
+  id: number;
+  name?: string;
+  gridCols?: number;
+  gridRows?: number;
+  boxes?: BoxDef[];
+}): Promise<{ setup: Setup }> {
+  const { id, ...body } = payload;
+  const res = await fetch(`/api/setups/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return handleJson<{ setup: Setup }>(res);
+}
+
+export async function deleteSetup(
+  id: number,
+): Promise<{ deleted: boolean; id: number }> {
+  const res = await fetch(`/api/setups/${id}`, { method: "DELETE" });
+  return handleJson<{ deleted: boolean; id: number }>(res);
+}
+
+export async function createScene(payload: {
+  setupId: number;
+  name: string;
+  background?: string;
+  placements?: ScenePlacement[];
+}): Promise<{ scene: Scene }> {
+  const { setupId, ...body } = payload;
+  const res = await fetch(`/api/setups/${setupId}/scenes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return handleJson<{ scene: Scene }>(res);
+}
+
+export async function updateScene(payload: {
+  id: number;
+  name?: string;
+  background?: string;
+  placements?: ScenePlacement[];
+}): Promise<{ scene: Scene }> {
+  const { id, ...body } = payload;
+  const res = await fetch(`/api/scenes/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return handleJson<{ scene: Scene }>(res);
+}
+
+export async function deleteScene(
+  id: number,
+): Promise<{ deleted: boolean; id: number }> {
+  const res = await fetch(`/api/scenes/${id}`, { method: "DELETE" });
   return handleJson<{ deleted: boolean; id: number }>(res);
 }

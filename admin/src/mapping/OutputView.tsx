@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { useItems } from "../api/queries";
 import { fetchSetupDetail } from "../api/client";
@@ -48,13 +48,14 @@ export function OutputView() {
   const [connected, setConnected] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
+  const hasLiveUpdateRef = useRef(false);
 
   useEffect(() => {
     if (!setupIdParam) return;
     let cancelled = false;
     fetchSetupDetail(setupIdParam)
       .then(({ setup, scenes }) => {
-        if (cancelled) return;
+        if (cancelled || hasLiveUpdateRef.current) return;
         const activeScene =
           scenes.find((s) => s.id === sceneIdParam) ?? scenes[0] ?? null;
         setState((prev) => ({
@@ -84,6 +85,7 @@ export function OutputView() {
     channel.onmessage = (ev: MessageEvent<MappingChannelMessage>) => {
       const msg = ev.data;
       if (msg.type === "STATE_UPDATE") {
+        hasLiveUpdateRef.current = true;
         setConnected(true);
         setState(msg.payload);
       } else if (msg.type === "EDITOR_PONG") {

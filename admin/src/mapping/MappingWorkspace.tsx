@@ -58,6 +58,7 @@ import {
   parseFaceKey,
   pointInQuad,
   projectBoxesForBeamer,
+  tryMergeBoxPair,
   type MergeCandidate,
 } from "./geometry";
 import {
@@ -188,6 +189,11 @@ export function MappingWorkspace() {
   const [mode, setMode] = useState<WorkspaceMode>("setup");
   const [stageView, setStageView] = useState<StageView>("orbit");
   const [placeOnFloor, setPlaceOnFloor] = useState(false);
+  const [combineMode, setCombineMode] = useState(false);
+  const [combineFirstBoxId, setCombineFirstBoxId] = useState<string | null>(
+    null,
+  );
+  const [combineMessage, setCombineMessage] = useState<string | null>(null);
   const [snapFloor, setSnapFloor] = useState(false);
   const [showTestPattern, setShowTestPattern] = useState(false);
 
@@ -244,6 +250,9 @@ export function MappingWorkspace() {
   const handleModeChange = (nextMode: WorkspaceMode) => {
     setMode(nextMode);
     setPlaceOnFloor(false);
+    setCombineMode(false);
+    setCombineFirstBoxId(null);
+    setCombineMessage(null);
     if (nextMode === "calibrate") {
       setStageView("beamer");
     } else if (stageView === "beamer") {
@@ -489,6 +498,9 @@ export function MappingWorkspace() {
       if (e.key === "Escape") {
         setActiveBrushItemId(null);
         setPlaceOnFloor(false);
+        setCombineMode(false);
+        setCombineFirstBoxId(null);
+        setCombineMessage(null);
         setSelectedCornerIdx(null);
         return;
       }
@@ -614,28 +626,97 @@ export function MappingWorkspace() {
     setSetupDirty(true);
   };
 
-  const mergeWithNeighbor = (primaryBoxId: string, cand: MergeCandidate) => {
+  const mergeWithNeighbor = useCallback((cand: MergeCandidate) => {
+    // When the second box is anchored (already merged or supporting other boxes)
+    // and the first is free, keep the anchored box's ID, label & placements intact.
+    const keepBox =
+      cand.anchorMode === "other" ? cand.otherBox : cand.primaryBox;
+    const dropBox =
+      cand.anchorMode === "other" ? cand.primaryBox : cand.otherBox;
+
     setBoxes((prev) =>
       prev
-        .filter((b) => b.id !== cand.otherBox.id)
+        .filter((b) => b.id !== dropBox.id)
         .map((b) =>
-          b.id === primaryBoxId
+          b.id === keepBox.id
             ? {
                 ...b,
                 position: cand.mergedPosition,
                 size: cand.mergedSize,
+                rotY: cand.mergedRotY,
                 faceWarps: undefined,
               }
             : b,
         ),
     );
-    setPlacements((prev) =>
-      prev.filter((p) => p.boxId !== cand.otherBox.id),
-    );
-    setSelectedBoxId(primaryBoxId);
+    setPlacements((prev) => prev.filter((p) => p.boxId !== dropBox.id));
+    setSelectedBoxId(keepBox.id);
+    setCombineMode(false);
+    setCombineFirstBoxId(null);
     setSetupDirty(true);
     setSceneDirty(true);
-  };
+    setCombineMessage(
+      `Gecombineerd tot ${formatBoxSize(cand.mergedSize)} (${cand.mergedRotY}°)`,
+    );
+  }, []);
+
+  // Auto-clear temporary combine feedback banner
+  useEffect(() => {
+    if (!combineMessage) return;
+    const t = window.setTimeout(() => setCombineMessage(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [combineMessage]);
+
+  const handleCombineBoxClick = useCallback(
+    (clickedBoxId: string, shiftKey: boolean) => {
+      if (!combineMode && shiftKey) {
+        if (!selectedBoxId || selectedBoxId === clickedBoxId) {
+          setSelectedBoxId(clickedBoxId);
+          return;
+        }
+        const boxA = boxes.find((b) => b.id === selectedBoxId);
+        const boxB = boxes.find((b) => b.id === clickedBoxId);
+        if (!boxA || !boxB) return;
+        const cand = tryMergeBoxPair(boxA, boxB, boxes);
+        if (cand) {
+          mergeWithNeighbor(cand);
+        } else {
+          setCombineMessage(
+            `Doos #${boxA.label || "?"} en #${boxB.label || "?"} kunnen niet worden gecombineerd (te ver uit elkaar, te schuin of ongelijke maat).`,
+          );
+        }
+        return;
+      }
+
+      if (!combineFirstBoxId) {
+        setCombineFirstBoxId(clickedBoxId);
+        setSelectedBoxId(clickedBoxId);
+        setCombineMessage(null);
+        return;
+      }
+
+      if (combineFirstBoxId === clickedBoxId) {
+        setCombineFirstBoxId(null);
+        return;
+      }
+
+      const boxA = boxes.find((b) => b.id === combineFirstBoxId);
+      const boxB = boxes.find((b) => b.id === clickedBoxId);
+      if (!boxA || !boxB) {
+        setCombineFirstBoxId(clickedBoxId);
+        return;
+      }
+      const cand = tryMergeBoxPair(boxA, boxB, boxes);
+      if (cand) {
+        mergeWithNeighbor(cand);
+      } else {
+        setCombineMessage(
+          `Doos #${boxA.label || "?"} en #${boxB.label || "?"} kunnen niet worden gecombineerd (te ver uit elkaar, te schuin of ongelijke maat).`,
+        );
+      }
+    },
+    [combineMode, combineFirstBoxId, selectedBoxId, boxes, mergeWithNeighbor],
+  );
 
   const moveBoxXZ = useCallback((boxId: string, x: number, z: number) => {
     setBoxes((prev) =>
@@ -1036,6 +1117,16 @@ export function MappingWorkspace() {
                 {isDraggingItem ? `Loslaten op ${hoverBoxLabel}` : hoverBoxLabel}
               </span>
             )}
+
+            {mode === "setup" && (combineMode || combineMessage) && (
+              <span className="mapping-hover-pill is-dropping">
+                {combineMessage
+                  ? combineMessage
+                  : combineFirstBoxId
+                    ? `Doos #${boxes.find((b) => b.id === combineFirstBoxId)?.label || "?"} gekozen — klik op een tweede doos om te combineren`
+                    : "Combineer-modus: klik op de 1e doos"}
+              </span>
+            )}
           </div>
 
           <div className="mapping-stage-frame">
@@ -1224,10 +1315,13 @@ export function MappingWorkspace() {
                   showTestPattern={showTestPattern}
                   selectedBoxId={selectedBoxId}
                   selectedFaceKey={selectedFaceKey}
+                  combineMode={mode === "setup" && combineMode}
+                  combineFirstBoxId={mode === "setup" ? combineFirstBoxId : null}
                   hoverFace={hoverFace}
                   isDraggingItem={isDraggingItem}
                   hasActiveBrush={activeBrushItemId !== null}
                   onSelectBox={setSelectedBoxId}
+                  onCombineBoxClick={handleCombineBoxClick}
                   onMoveBox={moveBoxXZ}
                   onPlaceBoxAt={(x, z) => {
                     addBoxAt(x, 0, z, 0);
@@ -1245,7 +1339,9 @@ export function MappingWorkspace() {
             {stageView !== "beamer" && mode === "setup" && (
               <span>
                 Sleep een doos vrij over de vloer, draai de camera door naast de
-                dozen te slepen, en stel rechts de rotatie (bv. 45°) of hoogte in.
+                dozen te slepen. Gebruik <strong>Combineer 2 dozen</strong> (of{" "}
+                <strong>Shift+klik</strong> op een tweede doos) om twee
+                naastgelegen dozen samen te voegen.
               </span>
             )}
             {stageView === "beamer" && mode === "calibrate" && (
@@ -1324,12 +1420,33 @@ export function MappingWorkspace() {
                 <div className="mapping-tool-row">
                   <button
                     type="button"
-                    className={`btn mapping-full-btn ${placeOnFloor ? "btn-primary" : ""}`}
-                    onClick={() => setPlaceOnFloor((v) => !v)}
+                    className={`btn ${placeOnFloor ? "btn-primary" : ""}`}
+                    onClick={() => {
+                      setPlaceOnFloor((v) => !v);
+                      setCombineMode(false);
+                      setCombineFirstBoxId(null);
+                    }}
                     title="Klik ergens op de 3D-vloer om een doos neer te zetten"
                   >
                     <MapPin size={14} />
                     <span>Klik op vloer</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${combineMode ? "btn-primary" : ""}`}
+                    onClick={() => {
+                      setCombineMode((v) => {
+                        const next = !v;
+                        setCombineFirstBoxId(null);
+                        setCombineMessage(null);
+                        if (next) setPlaceOnFloor(false);
+                        return next;
+                      });
+                    }}
+                    title="Klik op twee dozen die ongeveer naast of op elkaar staan om ze te combineren (of gebruik Shift+klik)"
+                  >
+                    <Combine size={14} />
+                    <span>Combineer 2 dozen</span>
                   </button>
                 </div>
 
@@ -1378,8 +1495,8 @@ export function MappingWorkspace() {
                           key={cand.otherBox.id}
                           type="button"
                           className="btn btn-primary mapping-full-btn"
-                          onClick={() => mergeWithNeighbor(selectedBox.id, cand)}
-                          title={`Voeg samen met doos #${cand.otherBox.label || cand.otherIndex + 1} tot één ${formatBoxSize(cand.mergedSize)} doos`}
+                          onClick={() => mergeWithNeighbor(cand)}
+                          title={`Voeg samen met doos #${cand.otherBox.label || cand.otherIndex + 1} tot één ${formatBoxSize(cand.mergedSize)} doos (${cand.mergedRotY}°)`}
                         >
                           <Combine size={14} />
                           <span>
@@ -1391,6 +1508,21 @@ export function MappingWorkspace() {
                       ))}
                     </div>
                   )}
+
+                  <button
+                    type="button"
+                    className={`btn mapping-full-btn ${combineMode && combineFirstBoxId === selectedBox.id ? "btn-primary" : ""}`}
+                    onClick={() => {
+                      setPlaceOnFloor(false);
+                      setCombineMode(true);
+                      setCombineFirstBoxId(selectedBox.id);
+                      setCombineMessage(null);
+                    }}
+                    title="Klik hierna op een andere doos in de 3D-ruimte om ze samen te voegen"
+                  >
+                    <Combine size={14} />
+                    <span>Combineer met andere doos…</span>
+                  </button>
 
                   <div className="mapping-field">
                     <span>Afmetingen (units)</span>

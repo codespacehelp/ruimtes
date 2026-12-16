@@ -29,10 +29,13 @@ interface Theater3DCanvasProps {
   showTestPattern: boolean;
   selectedBoxId: string | null;
   selectedFaceKey: string | null;
+  combineMode?: boolean;
+  combineFirstBoxId?: string | null;
   hoverFace?: { boxId: string; face: BoxFace } | null;
   isDraggingItem?: boolean;
   hasActiveBrush?: boolean;
   onSelectBox: (boxId: string | null) => void;
+  onCombineBoxClick?: (boxId: string, shiftKey: boolean) => void;
   onMoveBox: (boxId: string, x: number, z: number) => void;
   onPlaceBoxAt: (x: number, z: number) => void;
   onFaceClick: (boxId: string, face: BoxFace) => void;
@@ -267,10 +270,13 @@ export function Theater3DCanvas({
   showTestPattern,
   selectedBoxId,
   selectedFaceKey,
+  combineMode = false,
+  combineFirstBoxId = null,
   hoverFace = null,
   isDraggingItem = false,
   hasActiveBrush = false,
   onSelectBox,
+  onCombineBoxClick,
   onMoveBox,
   onPlaceBoxAt,
   onFaceClick,
@@ -291,10 +297,13 @@ export function Theater3DCanvas({
     showTestPattern,
     selectedBoxId,
     selectedFaceKey,
+    combineMode,
+    combineFirstBoxId,
     hoverFace,
     isDraggingItem,
     hasActiveBrush,
     onSelectBox,
+    onCombineBoxClick,
     onMoveBox,
     onPlaceBoxAt,
     onFaceClick,
@@ -312,10 +321,13 @@ export function Theater3DCanvas({
     showTestPattern,
     selectedBoxId,
     selectedFaceKey,
+    combineMode,
+    combineFirstBoxId,
     hoverFace,
     isDraggingItem,
     hasActiveBrush,
     onSelectBox,
+    onCombineBoxClick,
     onMoveBox,
     onPlaceBoxAt,
     onFaceClick,
@@ -571,6 +583,7 @@ export function Theater3DCanvas({
 
         const label = box.label || String(idx + 1);
         const isBoxSelected = box.id === p.selectedBoxId;
+        const isCombineFirst = box.id === p.combineFirstBoxId;
 
         const materials: THREE.Material[] = MATERIAL_INDEX_TO_FACE.map(
           (face) => {
@@ -629,7 +642,11 @@ export function Theater3DCanvas({
         group.add(mesh);
 
         const edgeMat = new THREE.LineBasicMaterial({
-          color: isBoxSelected ? 0xfacc15 : 0x64748b,
+          color: isCombineFirst
+            ? 0x38bdf8
+            : isBoxSelected
+              ? 0xfacc15
+              : 0x64748b,
         });
         const wire = new THREE.LineSegments(edgesGeo, edgeMat);
         wire.scale.set(sx + 0.004, sy + 0.004, sz + 0.004);
@@ -729,6 +746,9 @@ export function Theater3DCanvas({
       const p = propsRef.current;
 
       if (p.mode === "setup") {
+        if (p.combineMode || e.shiftKey) {
+          return;
+        }
         if (p.placeOnFloor) {
           raycaster.setFromCamera(pointerNdc, camera);
           const floorHits = raycaster.intersectObject(floorMesh, false);
@@ -831,8 +851,16 @@ export function Theater3DCanvas({
         if (hit && hit.face) {
           p.onFaceClick(hit.boxId, hit.face);
         }
-      } else if (p.mode === "setup" && !p.placeOnFloor && !hit) {
-        p.onSelectBox(null);
+      } else if (p.mode === "setup") {
+        if (p.combineMode || e.shiftKey) {
+          if (hit) {
+            p.onCombineBoxClick?.(hit.boxId, e.shiftKey);
+          }
+          return;
+        }
+        if (!p.placeOnFloor && !hit) {
+          p.onSelectBox(null);
+        }
       }
     };
 
@@ -935,6 +963,7 @@ export function Theater3DCanvas({
     showTestPattern,
     selectedBoxId,
     selectedFaceKey,
+    combineFirstBoxId,
   ]);
 
   // Keep hover/drag face highlight in sync with React state

@@ -72,17 +72,280 @@ export function formatBoxSize(size: Vec3): string {
 }
 
 export interface MergeCandidate {
+  primaryBox: Box3D;
   otherBox: Box3D;
   otherIndex: number;
   axis: "x" | "y" | "z";
   mergedSize: Vec3;
   mergedPosition: Vec3;
+  mergedRotY: number;
+  anchorMode: "average" | "primary" | "other";
   distance: number;
 }
 
+function normalizeAngleDeg(deg: number): number {
+  let a = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (a === -180) a = 180;
+  return a;
+}
+
+function signedAngleDiffMod180(aDeg: number, bDeg: number): number {
+  return (((bDeg - aDeg) % 180) + 270) % 180 - 90;
+}
+
 function angleDiffMod180(aDeg: number, bDeg: number): number {
-  const diff = (((aDeg - bDeg) % 180) + 180) % 180;
-  return Math.min(diff, 180 - diff);
+  return Math.abs(signedAngleDiffMod180(aDeg, bDeg));
+}
+
+function averageAngleMod180(aDeg: number, bDeg: number): number {
+  const delta = signedAngleDiffMod180(aDeg, bDeg);
+  return Math.round(normalizeAngleDeg(aDeg + delta * 0.5));
+}
+
+/**
+ * Returns true when a box should stay anchored during a merge:
+ * either it is already a merged (non-1×1×1) box, or other boxes are resting on top of it.
+ */
+export function isBoxAnchored(
+  box: Box3D,
+  allBoxes: Box3D[],
+  excludeBoxId?: string,
+): boolean {
+  const s = getBoxSize(box);
+  if (s.x !== 1 || s.y !== 1 || s.z !== 1) return true;
+
+  const rad = THREE.MathUtils.degToRad(box.rotY);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const topY = box.position.y + s.y;
+
+  for (const other of allBoxes) {
+    if (other.id === box.id || other.id === excludeBoxId) continue;
+    if (Math.abs(other.position.y - topY) > 0.25) continue;
+    const so = getBoxSize(other);
+    const wx = other.position.x - box.position.x;
+    const wz = other.position.z - box.position.z;
+    const lx = wx * cos - wz * sin;
+    const lz = wx * sin + wz * cos;
+    if (
+      Math.abs(lx) < (s.x + so.x) * 0.5 + 0.15 &&
+      Math.abs(lz) < (s.z + so.z) * 0.5 + 0.15
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface TryMergeOptions {
+  maxAngleDiff?: number;
+  maxGap?: number;
+  maxPerpOffset?: number;
+}
+
+/**
+ * Evaluates whether two boxes `boxA` and `boxB` can be combined into a single
+ * merged box. Handles:
+ * - Angle averaging (rounded to integer degrees) when both are free or both anchored
+ * - Pulling positions toward each other when not flush
+ * - Keeping an anchored box (already merged or supporting stacked boxes) fixed
+ *   while moving the free box flush against it
+ */
+export function tryMergeBoxPair(
+  boxA: Box3D,
+  boxB: Box3D,
+  allBoxes: Box3D[],
+  options: TryMergeOptions = {},
+): MergeCandidate | null {
+  if (boxA.id === boxB.id) return null;
+
+  const maxAngleDiff = options.maxAngleDiff ?? 45;
+  const maxGap = options.maxGap ?? 0.8;
+  const maxPerpOffset = options.maxPerpOffset ?? 0.6;
+
+  if (angleDiffMod180(boxA.rotY, boxB.rotY) > maxAngleDiff) return null;
+
+  const anchoredA = isBoxAnchored(boxA, allBoxes, boxB.id);
+  const anchoredB = isBoxAnchored(boxB, allBoxes, boxA.id);
+
+  let anchorMode: "average" | "primary" | "other" = "average";
+  let mergedRotY = averageAngleMod180(boxA.rotY, boxB.rotY);
+
+  if (anchoredA && !anchoredB) {
+    anchorMode = "primary";
+    mergedRotY = Math.round(normalizeAngleDeg(boxA.rotY));
+  } else if (anchoredB && !anchoredA) {
+    anchorMode = "other";
+    mergedRotY = Math.round(normalizeAngleDeg(boxB.rotY));
+  }
+
+  const sa = getBoxSize(boxA);
+  const sb = getBoxSize(boxB);
+  const rad = THREE.MathUtils.degToRad(mergedRotY);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const centerA = {
+    x: boxA.position.x,
+    y: boxA.position.y + sa.y * 0.5,
+    z: boxA.position.z,
+  };
+  const centerB = {
+    x: boxB.position.x,
+    y: boxB.position.y + sb.y * 0.5,
+    z: boxB.position.z,
+  };
+
+  const wx = centerB.x - centerA.x;
+  const wy = centerB.y - centerA.y;
+  const wz = centerB.z - centerA.z;
+
+  // World delta rotated into the merged frame
+  // Local +X in world = (cos, 0, -sin); Local +Z in world = (sin, 0, cos)
+  const lx = wx * cos - wz * sin;
+  const ly = wy;
+  const lz = wx * sin + wz * cos;
+
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const otherIndex = allBoxes.findIndex((b) => b.id === boxB.id);
+
+  const matches: MergeCandidate[] = [];
+
+  // 1. Side-by-side along local X (width)
+  if (
+    Math.abs(sa.y - sb.y) < 0.05 &&
+    Math.abs(sa.z - sb.z) < 0.05 &&
+    Math.abs(ly) <= Math.min(0.45, maxPerpOffset) &&
+    Math.abs(lz) <= maxPerpOffset
+  ) {
+    const expected = (sa.x + sb.x) * 0.5;
+    const gap = Math.abs(Math.abs(lx) - expected);
+    if (gap <= maxGap) {
+      const dir = lx >= 0 ? 1 : -1;
+      let newX: number;
+      let newY: number;
+      let newZ: number;
+      if (anchorMode === "primary") {
+        const shift = dir * (sb.x * 0.5);
+        newX = round2(boxA.position.x + shift * cos);
+        newZ = round2(boxA.position.z - shift * sin);
+        newY = round2(boxA.position.y);
+      } else if (anchorMode === "other") {
+        const shift = -dir * (sa.x * 0.5);
+        newX = round2(boxB.position.x + shift * cos);
+        newZ = round2(boxB.position.z - shift * sin);
+        newY = round2(boxB.position.y);
+      } else {
+        const midX = (centerA.x + centerB.x) * 0.5;
+        const midZ = (centerA.z + centerB.z) * 0.5;
+        const shift = dir * (sb.x - sa.x) * 0.25;
+        newX = round2(midX + shift * cos);
+        newZ = round2(midZ - shift * sin);
+        newY = round2((boxA.position.y + boxB.position.y) * 0.5);
+      }
+      matches.push({
+        primaryBox: boxA,
+        otherBox: boxB,
+        otherIndex,
+        axis: "x",
+        mergedSize: { x: round2(sa.x + sb.x), y: sa.y, z: sa.z },
+        mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
+        mergedRotY,
+        anchorMode,
+        distance: Math.hypot(gap, ly, lz),
+      });
+    }
+  }
+
+  // 2. Stacked along local Y (height)
+  if (
+    Math.abs(sa.x - sb.x) < 0.05 &&
+    Math.abs(sa.z - sb.z) < 0.05 &&
+    Math.abs(lx) <= maxPerpOffset &&
+    Math.abs(lz) <= maxPerpOffset
+  ) {
+    const expected = (sa.y + sb.y) * 0.5;
+    const gap = Math.abs(Math.abs(ly) - expected);
+    if (gap <= maxGap) {
+      let newX: number;
+      let newY: number;
+      let newZ: number;
+      if (anchorMode === "primary") {
+        newX = round2(boxA.position.x);
+        newZ = round2(boxA.position.z);
+        newY = ly >= 0 ? round2(boxA.position.y) : round2(boxA.position.y - sb.y);
+      } else if (anchorMode === "other") {
+        newX = round2(boxB.position.x);
+        newZ = round2(boxB.position.z);
+        newY = ly <= 0 ? round2(boxB.position.y) : round2(boxB.position.y - sa.y);
+      } else {
+        newX = round2((boxA.position.x + boxB.position.x) * 0.5);
+        newZ = round2((boxA.position.z + boxB.position.z) * 0.5);
+        newY = round2(Math.min(boxA.position.y, boxB.position.y));
+      }
+      matches.push({
+        primaryBox: boxA,
+        otherBox: boxB,
+        otherIndex,
+        axis: "y",
+        mergedSize: { x: sa.x, y: round2(sa.y + sb.y), z: sa.z },
+        mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
+        mergedRotY,
+        anchorMode,
+        distance: Math.hypot(lx, gap, lz),
+      });
+    }
+  }
+
+  // 3. Front-to-back along local Z (depth)
+  if (
+    Math.abs(sa.x - sb.x) < 0.05 &&
+    Math.abs(sa.y - sb.y) < 0.05 &&
+    Math.abs(lx) <= maxPerpOffset &&
+    Math.abs(ly) <= Math.min(0.45, maxPerpOffset)
+  ) {
+    const expected = (sa.z + sb.z) * 0.5;
+    const gap = Math.abs(Math.abs(lz) - expected);
+    if (gap <= maxGap) {
+      const dir = lz >= 0 ? 1 : -1;
+      let newX: number;
+      let newY: number;
+      let newZ: number;
+      if (anchorMode === "primary") {
+        const shift = dir * (sb.z * 0.5);
+        newX = round2(boxA.position.x + shift * sin);
+        newZ = round2(boxA.position.z + shift * cos);
+        newY = round2(boxA.position.y);
+      } else if (anchorMode === "other") {
+        const shift = -dir * (sa.z * 0.5);
+        newX = round2(boxB.position.x + shift * sin);
+        newZ = round2(boxB.position.z + shift * cos);
+        newY = round2(boxB.position.y);
+      } else {
+        const midX = (centerA.x + centerB.x) * 0.5;
+        const midZ = (centerA.z + centerB.z) * 0.5;
+        const shift = dir * (sb.z - sa.z) * 0.25;
+        newX = round2(midX + shift * sin);
+        newZ = round2(midZ + shift * cos);
+        newY = round2((boxA.position.y + boxB.position.y) * 0.5);
+      }
+      matches.push({
+        primaryBox: boxA,
+        otherBox: boxB,
+        otherIndex,
+        axis: "z",
+        mergedSize: { x: sa.x, y: sa.y, z: round2(sa.z + sb.z) },
+        mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
+        mergedRotY,
+        anchorMode,
+        distance: Math.hypot(lx, ly, gap),
+      });
+    }
+  }
+
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.distance - b.distance);
+  return matches[0];
 }
 
 /**
@@ -93,122 +356,16 @@ export function findMergeableNeighbors(
   box: Box3D,
   allBoxes: Box3D[],
 ): MergeCandidate[] {
-  const sa = getBoxSize(box);
-  const rad = THREE.MathUtils.degToRad(box.rotY);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const centerA = {
-    x: box.position.x,
-    y: box.position.y + sa.y * 0.5,
-    z: box.position.z,
-  };
-
   const candidates: MergeCandidate[] = [];
-
-  for (let i = 0; i < allBoxes.length; i++) {
-    const other = allBoxes[i];
+  for (const other of allBoxes) {
     if (other.id === box.id) continue;
-    if (angleDiffMod180(box.rotY, other.rotY) > 12) continue;
-
-    const sb = getBoxSize(other);
-    const centerB = {
-      x: other.position.x,
-      y: other.position.y + sb.y * 0.5,
-      z: other.position.z,
-    };
-
-    const wx = centerB.x - centerA.x;
-    const wy = centerB.y - centerA.y;
-    const wz = centerB.z - centerA.z;
-
-    // World delta rotated by -rotY into box A's local frame
-    // Local +X in world is (cos, 0, -sin); local +Z in world is (sin, 0, cos)
-    const lx = wx * cos - wz * sin;
-    const ly = wy;
-    const lz = wx * sin + wz * cos;
-
-    const round2 = (n: number) => Math.round(n * 100) / 100;
-
-    // 1. Side-by-side along local X (width)
-    if (
-      Math.abs(sa.y - sb.y) < 0.05 &&
-      Math.abs(sa.z - sb.z) < 0.05 &&
-      Math.abs(ly) < 0.25 &&
-      Math.abs(lz) < 0.35
-    ) {
-      const expected = (sa.x + sb.x) * 0.5;
-      const gap = Math.abs(Math.abs(lx) - expected);
-      if (gap < 0.45) {
-        const dir = lx >= 0 ? 1 : -1;
-        const shiftLocalX = dir * (sb.x * 0.5);
-        const newX = round2(box.position.x + shiftLocalX * cos);
-        const newZ = round2(box.position.z - shiftLocalX * sin);
-        const newY = round2((box.position.y + other.position.y) * 0.5);
-        candidates.push({
-          otherBox: other,
-          otherIndex: i,
-          axis: "x",
-          mergedSize: { x: round2(sa.x + sb.x), y: sa.y, z: sa.z },
-          mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
-          distance: Math.hypot(gap, ly, lz),
-        });
-        continue;
-      }
-    }
-
-    // 2. Stacked along local Y (height)
-    if (
-      Math.abs(sa.x - sb.x) < 0.05 &&
-      Math.abs(sa.z - sb.z) < 0.05 &&
-      Math.abs(lx) < 0.35 &&
-      Math.abs(lz) < 0.35
-    ) {
-      const expected = (sa.y + sb.y) * 0.5;
-      const gap = Math.abs(Math.abs(ly) - expected);
-      if (gap < 0.35) {
-        candidates.push({
-          otherBox: other,
-          otherIndex: i,
-          axis: "y",
-          mergedSize: { x: sa.x, y: round2(sa.y + sb.y), z: sa.z },
-          mergedPosition: {
-            x: box.position.x,
-            y: round2(Math.min(box.position.y, other.position.y)),
-            z: box.position.z,
-          },
-          distance: Math.hypot(lx, gap, lz),
-        });
-        continue;
-      }
-    }
-
-    // 3. Front-to-back along local Z (depth)
-    if (
-      Math.abs(sa.x - sb.x) < 0.05 &&
-      Math.abs(sa.y - sb.y) < 0.05 &&
-      Math.abs(lx) < 0.35 &&
-      Math.abs(ly) < 0.25
-    ) {
-      const expected = (sa.z + sb.z) * 0.5;
-      const gap = Math.abs(Math.abs(lz) - expected);
-      if (gap < 0.45) {
-        const dir = lz >= 0 ? 1 : -1;
-        const shiftLocalZ = dir * (sb.z * 0.5);
-        const newX = round2(box.position.x + shiftLocalZ * sin);
-        const newZ = round2(box.position.z + shiftLocalZ * cos);
-        const newY = round2((box.position.y + other.position.y) * 0.5);
-        candidates.push({
-          otherBox: other,
-          otherIndex: i,
-          axis: "z",
-          mergedSize: { x: sa.x, y: sa.y, z: round2(sa.z + sb.z) },
-          mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
-          distance: Math.hypot(lx, ly, gap),
-        });
-      }
-    }
+    const cand = tryMergeBoxPair(box, other, allBoxes, {
+      maxAngleDiff: 25,
+      maxGap: 0.55,
+      maxPerpOffset: 0.4,
+    });
+    if (cand) candidates.push(cand);
   }
-
   candidates.sort((a, b) => a.distance - b.distance);
   return candidates;
 }

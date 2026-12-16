@@ -18,11 +18,18 @@ export function ItemCard({ item, onEdit, onTagClick }: ItemCardProps) {
         aria-label={`Bewerk ${item.name} (${item.filename})`}
       >
         <img
-          src={item.imageUrl}
+          src={item.thumbUrl}
           alt={`${item.name} — ${item.filename}`}
           loading="lazy"
           decoding="async"
           className="item-thumb-img"
+          onError={(e) => {
+            const img = e.currentTarget;
+            if (!img.dataset.fallback) {
+              img.dataset.fallback = "1";
+              img.src = item.imageUrl;
+            }
+          }}
         />
         <span className="item-size-badge tabular">
           {formatUnits(item.width, item.height)}

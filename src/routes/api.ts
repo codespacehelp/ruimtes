@@ -6,12 +6,42 @@ import {
   parseDimension,
   sanitizeFilename,
 } from "../lib/parse";
+import {
+  computePotDimensions,
+  getPotKey,
+  getThumbKey,
+} from "../lib/variants";
 
 export const apiRoutes = new Hono<{ Bindings: Bindings }>();
 
-function buildImageUrl(row: ItemRow): string {
-  const version = encodeURIComponent(row.updated_at);
-  return `/media/${encodeURIComponent(row.r2_key)}?v=${version}`;
+function encodeR2Path(key: string): string {
+  return key
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function buildMediaUrl(key: string, updatedAt: string): string {
+  const version = encodeURIComponent(updatedAt);
+  return `/media/${encodeR2Path(key)}?v=${version}`;
+}
+
+async function moveR2Object(
+  bucket: R2Bucket,
+  oldKey: string,
+  newKey: string,
+  fallbackContentType: string,
+): Promise<void> {
+  if (oldKey === newKey) return;
+  const currentObj = await bucket.get(oldKey);
+  if (!currentObj) return;
+  const buf = await currentObj.arrayBuffer();
+  await bucket.put(newKey, buf, {
+    httpMetadata: currentObj.httpMetadata ?? {
+      contentType: fallbackContentType,
+    },
+  });
+  await bucket.delete(oldKey);
 }
 
 async function hydrateItems(
@@ -52,21 +82,28 @@ async function hydrateItems(
     colorsByItem.set(row.item_id, list);
   }
 
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    filename: row.filename,
-    r2Key: row.r2_key,
-    imageUrl: buildImageUrl(row),
-    width: row.width,
-    height: row.height,
-    contentType: row.content_type,
-    fileSize: row.file_size,
-    tags: tagsByItem.get(row.id) ?? [],
-    colors: colorsByItem.get(row.id) ?? [],
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }));
+  return rows.map((row) => {
+    const pot = computePotDimensions(row.width, row.height);
+    return {
+      id: row.id,
+      name: row.name,
+      filename: row.filename,
+      r2Key: row.r2_key,
+      imageUrl: buildMediaUrl(row.r2_key, row.updated_at),
+      thumbUrl: buildMediaUrl(getThumbKey(row.r2_key), row.updated_at),
+      potUrl: buildMediaUrl(getPotKey(row.r2_key), row.updated_at),
+      potWidth: pot.width,
+      potHeight: pot.height,
+      width: row.width,
+      height: row.height,
+      contentType: row.content_type,
+      fileSize: row.file_size,
+      tags: tagsByItem.get(row.id) ?? [],
+      colors: colorsByItem.get(row.id) ?? [],
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  });
 }
 
 async function getItemById(
@@ -220,6 +257,8 @@ apiRoutes.get("/items/:id", async (c) => {
 apiRoutes.post("/items", async (c) => {
   const formData = await c.req.formData();
   const file = formData.get("file");
+  const thumbFile = formData.get("thumb");
+  const potFile = formData.get("pot");
   const rawName = String(formData.get("name") ?? "").trim();
   const rawFilename = String(formData.get("filename") ?? "").trim();
   const width = parseDimension(formData.get("width"));
@@ -258,9 +297,31 @@ apiRoutes.post("/items", async (c) => {
   const contentType = file.type || inferContentType(filename);
   const buffer = await file.arrayBuffer();
 
-  await c.env.MEDIA_BUCKET.put(filename, buffer, {
-    httpMetadata: { contentType },
-  });
+  const uploads: Promise<unknown>[] = [
+    c.env.MEDIA_BUCKET.put(filename, buffer, {
+      httpMetadata: { contentType },
+    }),
+  ];
+
+  if (thumbFile instanceof File && thumbFile.size > 0) {
+    const thumbBuf = await thumbFile.arrayBuffer();
+    uploads.push(
+      c.env.MEDIA_BUCKET.put(getThumbKey(filename), thumbBuf, {
+        httpMetadata: { contentType: thumbFile.type || "image/webp" },
+      }),
+    );
+  }
+
+  if (potFile instanceof File && potFile.size > 0) {
+    const potBuf = await potFile.arrayBuffer();
+    uploads.push(
+      c.env.MEDIA_BUCKET.put(getPotKey(filename), potBuf, {
+        httpMetadata: { contentType: potFile.type || "image/png" },
+      }),
+    );
+  }
+
+  await Promise.all(uploads);
 
   const insertResult = await c.env.DB.prepare(
     `INSERT INTO items (name, filename, r2_key, width, height, content_type, file_size)
@@ -327,6 +388,8 @@ apiRoutes.put("/items/:id", async (c) => {
   let tags: string[] | null = null;
   let colors: string[] | null = null;
   let replacementFile: File | null = null;
+  let thumbFile: File | null = null;
+  let potFile: File | null = null;
 
   if (contentTypeHeader.includes("multipart/form-data")) {
     const formData = await c.req.formData();
@@ -344,6 +407,14 @@ apiRoutes.put("/items/:id", async (c) => {
     const maybeFile = formData.get("file");
     if (maybeFile instanceof File && maybeFile.size > 0) {
       replacementFile = maybeFile;
+    }
+    const maybeThumb = formData.get("thumb");
+    if (maybeThumb instanceof File && maybeThumb.size > 0) {
+      thumbFile = maybeThumb;
+    }
+    const maybePot = formData.get("pot");
+    if (maybePot instanceof File && maybePot.size > 0) {
+      potFile = maybePot;
     }
   } else {
     const body = await c.req.json<Record<string, unknown>>();
@@ -403,17 +474,46 @@ apiRoutes.put("/items/:id", async (c) => {
     r2Key = newKey;
   } else if (filename !== existing.r2_key) {
     // Copy R2 object to new key if user renamed filename
-    const currentObj = await c.env.MEDIA_BUCKET.get(existing.r2_key);
-    if (currentObj) {
-      const buf = await currentObj.arrayBuffer();
-      await c.env.MEDIA_BUCKET.put(filename, buf, {
-        httpMetadata: currentObj.httpMetadata ?? {
-          contentType: existing.content_type,
-        },
-      });
-      await c.env.MEDIA_BUCKET.delete(existing.r2_key);
-      r2Key = filename;
+    await moveR2Object(
+      c.env.MEDIA_BUCKET,
+      existing.r2_key,
+      filename,
+      existing.content_type,
+    );
+    r2Key = filename;
+  }
+
+  const oldThumbKey = getThumbKey(existing.r2_key);
+  const newThumbKey = getThumbKey(r2Key);
+  if (thumbFile) {
+    const thumbBuf = await thumbFile.arrayBuffer();
+    await c.env.MEDIA_BUCKET.put(newThumbKey, thumbBuf, {
+      httpMetadata: { contentType: thumbFile.type || "image/webp" },
+    });
+    if (oldThumbKey !== newThumbKey) {
+      await c.env.MEDIA_BUCKET.delete(oldThumbKey);
     }
+  } else if (oldThumbKey !== newThumbKey) {
+    await moveR2Object(
+      c.env.MEDIA_BUCKET,
+      oldThumbKey,
+      newThumbKey,
+      "image/webp",
+    );
+  }
+
+  const oldPotKey = getPotKey(existing.r2_key);
+  const newPotKey = getPotKey(r2Key);
+  if (potFile) {
+    const potBuf = await potFile.arrayBuffer();
+    await c.env.MEDIA_BUCKET.put(newPotKey, potBuf, {
+      httpMetadata: { contentType: potFile.type || "image/png" },
+    });
+    if (oldPotKey !== newPotKey) {
+      await c.env.MEDIA_BUCKET.delete(oldPotKey);
+    }
+  } else if (oldPotKey !== newPotKey) {
+    await moveR2Object(c.env.MEDIA_BUCKET, oldPotKey, newPotKey, "image/png");
   }
 
   const statements: D1PreparedStatement[] = [
@@ -476,7 +576,11 @@ apiRoutes.delete("/items/:id", async (c) => {
   }
 
   await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
-  await c.env.MEDIA_BUCKET.delete(existing.r2_key);
+  await Promise.all([
+    c.env.MEDIA_BUCKET.delete(existing.r2_key),
+    c.env.MEDIA_BUCKET.delete(getThumbKey(existing.r2_key)),
+    c.env.MEDIA_BUCKET.delete(getPotKey(existing.r2_key)),
+  ]);
 
   return c.json({ deleted: true, id });
 });

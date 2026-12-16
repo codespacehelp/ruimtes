@@ -14,7 +14,9 @@
     "db:migrate:local": "wrangler d1 execute ruimtes-db --local --file=./schema.sql",
     "db:migrate:remote": "wrangler d1 execute ruimtes-db --remote --file=./schema.sql",
     "seed:local": "node scripts/import-excel.mjs --local",
-    "seed:remote": "node scripts/import-excel.mjs --remote"
+    "seed:remote": "node scripts/import-excel.mjs --remote",
+    "variants:local": "node scripts/generate-variants.mjs --local",
+    "variants:remote": "node scripts/generate-variants.mjs --remote"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.66.0",

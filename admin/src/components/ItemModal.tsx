@@ -3,6 +3,11 @@ import { Trash2, Upload } from "lucide-react";
 import type { FacetsResponse, Item } from "../types";
 import { useCreateItem, useDeleteItem, useUpdateItem } from "../api/mutations";
 import { formatFileSize } from "../lib/colors";
+import {
+  computePotDimensions,
+  generateImageVariants,
+  generateImageVariantsFromUrl,
+} from "../lib/imageVariants";
 import { ModalDialog } from "./ModalDialog";
 import { ChipInput } from "./ChipInput";
 
@@ -37,6 +42,7 @@ export function ItemModal({
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,9 +92,20 @@ export function ItemModal({
   };
 
   const isBusy =
+    isGenerating ||
     createMutation.isPending ||
     updateMutation.isPending ||
     deleteMutation.isPending;
+
+  const previewW = Number(width.replace(",", "."));
+  const previewH = Number(height.replace(",", "."));
+  const potPreview =
+    Number.isFinite(previewW) &&
+    previewW > 0 &&
+    Number.isFinite(previewH) &&
+    previewH > 0
+      ? computePotDimensions(previewW, previewH)
+      : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,8 +133,14 @@ export function ItemModal({
           setError("Kies een afbeeldingsbestand om te uploaden.");
           return;
         }
+        setIsGenerating(true);
+        const variants = await generateImageVariants(file, parsedW, parsedH);
+        setIsGenerating(false);
+
         await createMutation.mutateAsync({
           file,
+          thumb: variants.thumb,
+          pot: variants.pot,
           name: name.trim(),
           filename: filename.trim() || file.name,
           width: parsedW,
@@ -126,6 +149,27 @@ export function ItemModal({
           colors,
         });
       } else if (item) {
+        let thumb: File | null = null;
+        let pot: File | null = null;
+
+        if (file) {
+          setIsGenerating(true);
+          const variants = await generateImageVariants(file, parsedW, parsedH);
+          setIsGenerating(false);
+          thumb = variants.thumb;
+          pot = variants.pot;
+        } else if (parsedW !== item.width || parsedH !== item.height) {
+          setIsGenerating(true);
+          const variants = await generateImageVariantsFromUrl(
+            item.imageUrl,
+            parsedW,
+            parsedH,
+          );
+          setIsGenerating(false);
+          thumb = variants.thumb;
+          pot = variants.pot;
+        }
+
         await updateMutation.mutateAsync({
           id: item.id,
           name: name.trim(),
@@ -135,10 +179,13 @@ export function ItemModal({
           tags,
           colors,
           file,
+          thumb,
+          pot,
         });
       }
       onClose();
     } catch (err) {
+      setIsGenerating(false);
       setError(
         err instanceof Error
           ? err.message
@@ -223,10 +270,20 @@ export function ItemModal({
               {file ? (
                 <span className="meta-hint tabular">
                   {formatFileSize(file.size)}
+                  {potPreview
+                    ? ` · POT ${potPreview.width}×${potPreview.height}`
+                    : ""}
                 </span>
               ) : item ? (
                 <span className="meta-hint tabular">
                   {formatFileSize(item.fileSize)}
+                  {potPreview
+                    ? ` · POT ${potPreview.width}×${potPreview.height}`
+                    : ""}
+                </span>
+              ) : potPreview ? (
+                <span className="meta-hint tabular">
+                  POT {potPreview.width}×{potPreview.height}
                 </span>
               ) : null}
             </div>
@@ -376,11 +433,13 @@ export function ItemModal({
               Annuleer
             </button>
             <button type="submit" className="btn-primary" disabled={isBusy}>
-              {createMutation.isPending || updateMutation.isPending
-                ? "Opslaan…"
-                : mode === "create"
-                  ? "Beeld toevoegen"
-                  : "Wijzigingen opslaan"}
+              {isGenerating
+                ? "Schalen…"
+                : createMutation.isPending || updateMutation.isPending
+                  ? "Opslaan…"
+                  : mode === "create"
+                    ? "Beeld toevoegen"
+                    : "Wijzigingen opslaan"}
             </button>
           </div>
         </div>

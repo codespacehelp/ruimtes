@@ -4,8 +4,17 @@ import { inferContentType } from "../lib/parse";
 
 export const mediaRoutes = new Hono<{ Bindings: Bindings }>();
 
-mediaRoutes.get("/:key", async (c) => {
-  const key = decodeURIComponent(c.req.param("key"));
+mediaRoutes.get("/*", async (c) => {
+  const rawPath = c.req.path.replace(/^\/media\//, "");
+  const key = rawPath
+    .split("/")
+    .map((seg) => decodeURIComponent(seg))
+    .join("/");
+
+  if (!key || key.includes("..") || key.startsWith("/")) {
+    return c.text("Ongeldig pad", 400);
+  }
+
   const object = await c.env.MEDIA_BUCKET.get(key);
 
   if (!object) {

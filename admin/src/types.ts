@@ -4,6 +4,10 @@ export interface Item {
   filename: string;
   r2Key: string;
   imageUrl: string;
+  thumbUrl: string;
+  potUrl: string;
+  potWidth: number;
+  potHeight: number;
   width: number;
   height: number;
   contentType: string;

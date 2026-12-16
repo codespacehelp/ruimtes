@@ -39,6 +39,8 @@ export async function fetchFacets(): Promise<FacetsResponse> {
 
 export interface CreateItemPayload {
   file: File;
+  thumb?: File | null;
+  pot?: File | null;
   name: string;
   filename?: string;
   width: number;
@@ -52,6 +54,8 @@ export async function createItem(
 ): Promise<{ item: Item }> {
   const form = new FormData();
   form.append("file", payload.file);
+  if (payload.thumb) form.append("thumb", payload.thumb);
+  if (payload.pot) form.append("pot", payload.pot);
   form.append("name", payload.name);
   if (payload.filename) form.append("filename", payload.filename);
   form.append("width", String(payload.width));
@@ -75,14 +79,18 @@ export interface UpdateItemPayload {
   tags: string[];
   colors: string[];
   file?: File | null;
+  thumb?: File | null;
+  pot?: File | null;
 }
 
 export async function updateItem(
   payload: UpdateItemPayload,
 ): Promise<{ item: Item }> {
-  if (payload.file) {
+  if (payload.file || payload.thumb || payload.pot) {
     const form = new FormData();
-    form.append("file", payload.file);
+    if (payload.file) form.append("file", payload.file);
+    if (payload.thumb) form.append("thumb", payload.thumb);
+    if (payload.pot) form.append("pot", payload.pot);
     form.append("name", payload.name);
     form.append("filename", payload.filename);
     form.append("width", String(payload.width));

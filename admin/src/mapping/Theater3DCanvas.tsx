@@ -8,7 +8,12 @@ import type {
   Item,
   ProjectorConfig,
 } from "../types";
-import { faceKey, STAGE_ASPECT } from "./geometry";
+import {
+  faceKey,
+  getBoxSize,
+  getFaceDimensions,
+  STAGE_ASPECT,
+} from "./geometry";
 
 export type CameraPreset = "orbit" | "top";
 
@@ -24,6 +29,9 @@ interface Theater3DCanvasProps {
   showTestPattern: boolean;
   selectedBoxId: string | null;
   selectedFaceKey: string | null;
+  hoverFace?: { boxId: string; face: BoxFace } | null;
+  isDraggingItem?: boolean;
+  hasActiveBrush?: boolean;
   onSelectBox: (boxId: string | null) => void;
   onMoveBox: (boxId: string, x: number, z: number) => void;
   onPlaceBoxAt: (x: number, z: number) => void;
@@ -43,26 +51,35 @@ const MATERIAL_INDEX_TO_FACE: (BoxFace | null)[] = [
   "back",
 ];
 
-function createTestPatternTexture(label: string): THREE.CanvasTexture {
+function createTestPatternTexture(
+  label: string,
+  faceW = 1,
+  faceH = 1,
+): THREE.CanvasTexture {
+  const cols = Math.max(1, Math.round(faceW * 4));
+  const rows = Math.max(1, Math.round(faceH * 4));
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
+  c.width = Math.min(1024, Math.max(256, Math.round(faceW * 256)));
+  c.height = Math.min(1024, Math.max(256, Math.round(faceH * 256)));
   const ctx = c.getContext("2d")!;
   ctx.fillStyle = "#0b0c0e";
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, c.width, c.height);
 
-  // 4x4 grid
+  // Unit-proportional grid
   ctx.strokeStyle = "rgba(255,255,255,0.35)";
   ctx.lineWidth = 2;
-  for (let i = 1; i < 4; i++) {
-    const p = i * 64;
+  for (let i = 1; i < cols; i++) {
+    const p = (i / cols) * c.width;
     ctx.beginPath();
     ctx.moveTo(p, 0);
-    ctx.lineTo(p, 256);
+    ctx.lineTo(p, c.height);
     ctx.stroke();
+  }
+  for (let j = 1; j < rows; j++) {
+    const p = (j / rows) * c.height;
     ctx.beginPath();
     ctx.moveTo(0, p);
-    ctx.lineTo(256, p);
+    ctx.lineTo(c.width, p);
     ctx.stroke();
   }
 
@@ -71,24 +88,101 @@ function createTestPatternTexture(label: string): THREE.CanvasTexture {
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, 0);
-  ctx.lineTo(256, 256);
-  ctx.moveTo(256, 0);
-  ctx.lineTo(0, 256);
+  ctx.lineTo(c.width, c.height);
+  ctx.moveTo(c.width, 0);
+  ctx.lineTo(0, c.height);
   ctx.stroke();
 
   // Outer border
   ctx.strokeStyle = "#ffffff";
   ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, 248, 248);
+  ctx.strokeRect(4, 4, c.width - 8, c.height - 8);
 
   // Label badge
-  ctx.fillStyle = "rgba(0,0,0,0.75)";
-  ctx.fillRect(72, 108, 112, 40);
+  const badgeW = Math.min(c.width - 32, Math.max(112, label.length * 14 + 32));
+  const badgeH = 40;
+  ctx.fillStyle = "rgba(0,0,0,0.78)";
+  ctx.fillRect(
+    (c.width - badgeW) / 2,
+    (c.height - badgeH) / 2,
+    badgeW,
+    badgeH,
+  );
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 20px ui-monospace, monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, 128, 128);
+  ctx.fillText(label, c.width / 2, c.height / 2);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createFaceHighlightTexture(strong: boolean): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+
+  ctx.clearRect(0, 0, size, size);
+
+  if (strong) {
+    // High-contrast drop-target highlight
+    ctx.fillStyle = "rgba(56, 189, 248, 0.36)";
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle inner glow frame
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 18;
+    ctx.strokeRect(9, 9, size - 18, size - 18);
+
+    // Crisp bright white inner border
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(18, 18, size - 36, size - 36);
+
+    // Corner brackets
+    const bLen = 42;
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    // TL
+    ctx.moveTo(4, bLen);
+    ctx.lineTo(4, 4);
+    ctx.lineTo(bLen, 4);
+    // TR
+    ctx.moveTo(size - bLen, 4);
+    ctx.lineTo(size - 4, 4);
+    ctx.lineTo(size - 4, bLen);
+    // BR
+    ctx.moveTo(size - 4, size - bLen);
+    ctx.lineTo(size - 4, size - 4);
+    ctx.lineTo(size - bLen, size - 4);
+    // BL
+    ctx.moveTo(bLen, size - 4);
+    ctx.lineTo(4, size - 4);
+    ctx.lineTo(4, size - bLen);
+    ctx.stroke();
+
+    // Center drop crosshair
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(size / 2 - 18, size / 2);
+    ctx.lineTo(size / 2 + 18, size / 2);
+    ctx.moveTo(size / 2, size / 2 - 18);
+    ctx.lineTo(size / 2, size / 2 + 18);
+    ctx.stroke();
+  } else {
+    // Subtle hover highlight in scene mode
+    ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, size - 10, size - 10);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -173,6 +267,9 @@ export function Theater3DCanvas({
   showTestPattern,
   selectedBoxId,
   selectedFaceKey,
+  hoverFace = null,
+  isDraggingItem = false,
+  hasActiveBrush = false,
   onSelectBox,
   onMoveBox,
   onPlaceBoxAt,
@@ -194,6 +291,9 @@ export function Theater3DCanvas({
     showTestPattern,
     selectedBoxId,
     selectedFaceKey,
+    hoverFace,
+    isDraggingItem,
+    hasActiveBrush,
     onSelectBox,
     onMoveBox,
     onPlaceBoxAt,
@@ -212,6 +312,9 @@ export function Theater3DCanvas({
     showTestPattern,
     selectedBoxId,
     selectedFaceKey,
+    hoverFace,
+    isDraggingItem,
+    hasActiveBrush,
     onSelectBox,
     onMoveBox,
     onPlaceBoxAt,
@@ -231,6 +334,10 @@ export function Theater3DCanvas({
     textureCache: Map<string, THREE.Texture>;
     testTexCache: Map<string, THREE.CanvasTexture>;
     syncScene: () => void;
+    syncHoverHighlight: (
+      target: { boxId: string; face: BoxFace } | null,
+      strong: boolean,
+    ) => void;
   } | null>(null);
 
   // Initialize Three.js scene once
@@ -343,16 +450,99 @@ export function Theater3DCanvas({
       return tex;
     };
 
-    const getTestTex = (label: string): THREE.CanvasTexture => {
-      const existing = testTexCache.get(label);
+    const getTestTex = (
+      label: string,
+      faceW = 1,
+      faceH = 1,
+    ): THREE.CanvasTexture => {
+      const key = `${label}|${faceW}x${faceH}`;
+      const existing = testTexCache.get(key);
       if (existing) return existing;
-      const tex = createTestPatternTexture(label);
-      testTexCache.set(label, tex);
+      const tex = createTestPatternTexture(label, faceW, faceH);
+      testTexCache.set(key, tex);
       return tex;
     };
 
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     const edgesGeo = new THREE.EdgesGeometry(boxGeo);
+
+    // Dedicated high-contrast face hover / drag-drop highlight overlay
+    const highlightPlaneGeo = new THREE.PlaneGeometry(1, 1);
+    const dragHighlightTex = createFaceHighlightTexture(true);
+    const hoverHighlightTex = createFaceHighlightTexture(false);
+    const highlightMat = new THREE.MeshBasicMaterial({
+      map: dragHighlightTex,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const highlightMesh = new THREE.Mesh(highlightPlaneGeo, highlightMat);
+    highlightMesh.renderOrder = 10;
+    const hoverHighlightGroup = new THREE.Group();
+    hoverHighlightGroup.visible = false;
+    hoverHighlightGroup.add(highlightMesh);
+    scene.add(hoverHighlightGroup);
+
+    const syncHoverHighlight = (
+      target: { boxId: string; face: BoxFace } | null,
+      strong: boolean,
+    ) => {
+      const p = propsRef.current;
+      if (!target || p.mode !== "scene") {
+        hoverHighlightGroup.visible = false;
+        return;
+      }
+      const box = p.boxes.find((b) => b.id === target.boxId);
+      if (!box) {
+        hoverHighlightGroup.visible = false;
+        return;
+      }
+
+      const { x: sx, y: sy, z: sz } = getBoxSize(box);
+      hoverHighlightGroup.position.set(
+        box.position.x,
+        box.position.y + sy * 0.5,
+        box.position.z,
+      );
+      hoverHighlightGroup.rotation.set(0, THREE.MathUtils.degToRad(box.rotY), 0);
+
+      const eps = 0.01;
+      highlightMesh.rotation.set(0, 0, 0);
+      switch (target.face) {
+        case "front":
+          highlightMesh.position.set(0, 0, sz * 0.5 + eps);
+          highlightMesh.scale.set(sx, sy, 1);
+          break;
+        case "back":
+          highlightMesh.position.set(0, 0, -(sz * 0.5 + eps));
+          highlightMesh.rotation.y = Math.PI;
+          highlightMesh.scale.set(sx, sy, 1);
+          break;
+        case "right":
+          highlightMesh.position.set(sx * 0.5 + eps, 0, 0);
+          highlightMesh.rotation.y = Math.PI / 2;
+          highlightMesh.scale.set(sz, sy, 1);
+          break;
+        case "left":
+          highlightMesh.position.set(-(sx * 0.5 + eps), 0, 0);
+          highlightMesh.rotation.y = -Math.PI / 2;
+          highlightMesh.scale.set(sz, sy, 1);
+          break;
+        case "top":
+          highlightMesh.position.set(0, sy * 0.5 + eps, 0);
+          highlightMesh.rotation.x = -Math.PI / 2;
+          highlightMesh.scale.set(sx, sz, 1);
+          break;
+      }
+
+      const desiredTex = strong ? dragHighlightTex : hoverHighlightTex;
+      if (highlightMat.map !== desiredTex) {
+        highlightMat.map = desiredTex;
+        highlightMat.needsUpdate = true;
+      }
+      hoverHighlightGroup.visible = true;
+    };
 
     const syncScene = () => {
       const p = propsRef.current;
@@ -369,8 +559,13 @@ export function Theater3DCanvas({
       }
 
       p.boxes.forEach((box, idx) => {
+        const { x: sx, y: sy, z: sz } = getBoxSize(box);
         const group = new THREE.Group();
-        group.position.set(box.position.x, box.position.y + 0.5, box.position.z);
+        group.position.set(
+          box.position.x,
+          box.position.y + sy * 0.5,
+          box.position.z,
+        );
         group.rotation.y = THREE.MathUtils.degToRad(box.rotY);
         group.userData = { boxId: box.id };
 
@@ -391,8 +586,13 @@ export function Theater3DCanvas({
             const isFaceSelected = fKey === p.selectedFaceKey;
 
             if (p.showTestPattern) {
+              const dims = getFaceDimensions(box, face);
+              const sizeTag =
+                dims.width !== 1 || dims.height !== 1
+                  ? ` ${dims.width}×${dims.height}`
+                  : "";
               return new THREE.MeshBasicMaterial({
-                map: getTestTex(`#${label}`),
+                map: getTestTex(`#${label}${sizeTag}`, dims.width, dims.height),
                 color: isFaceSelected || isBoxSelected ? 0xfef08a : 0xffffff,
               });
             }
@@ -424,6 +624,7 @@ export function Theater3DCanvas({
         );
 
         const mesh = new THREE.Mesh(boxGeo, materials);
+        mesh.scale.set(sx, sy, sz);
         mesh.userData = { boxId: box.id };
         group.add(mesh);
 
@@ -431,7 +632,7 @@ export function Theater3DCanvas({
           color: isBoxSelected ? 0xfacc15 : 0x64748b,
         });
         const wire = new THREE.LineSegments(edgesGeo, edgeMat);
-        wire.scale.setScalar(1.003);
+        wire.scale.set(sx + 0.004, sy + 0.004, sz + 0.004);
         group.add(wire);
 
         boxesGroup.add(group);
@@ -484,6 +685,7 @@ export function Theater3DCanvas({
       textureCache,
       testTexCache,
       syncScene,
+      syncHoverHighlight,
     };
 
     syncScene();
@@ -548,9 +750,10 @@ export function Theater3DCanvas({
           p.onSelectBox(hit.boxId);
           const box = p.boxes.find((b) => b.id === hit.boxId);
           if (box) {
+            const boxSize = getBoxSize(box);
             const plane = new THREE.Plane(
               new THREE.Vector3(0, 1, 0),
-              -(box.position.y + 0.5),
+              -(box.position.y + boxSize.y * 0.5),
             );
             const hitPlanePt = new THREE.Vector3();
             raycaster.setFromCamera(pointerNdc, camera);
@@ -595,13 +798,15 @@ export function Theater3DCanvas({
         return;
       }
 
-      if (p.mode === "scene" && p.onHoverFaceChange) {
+      if (p.mode === "scene") {
         const hit = raycastBoxes();
-        if (hit && hit.face) {
-          p.onHoverFaceChange({ boxId: hit.boxId, face: hit.face });
-        } else {
-          p.onHoverFaceChange(null);
-        }
+        const nextHover =
+          hit && hit.face ? { boxId: hit.boxId, face: hit.face } : null;
+        syncHoverHighlight(
+          nextHover,
+          Boolean(p.isDraggingItem || p.hasActiveBrush),
+        );
+        p.onHoverFaceChange?.(nextHover);
       }
     };
 
@@ -634,19 +839,33 @@ export function Theater3DCanvas({
     const onDragOver = (e: DragEvent) => {
       if (propsRef.current.mode !== "scene") return;
       e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "copy";
+      }
       updateNdc(e.clientX, e.clientY);
       const hit = raycastBoxes();
-      propsRef.current.onHoverFaceChange?.(
-        hit && hit.face ? { boxId: hit.boxId, face: hit.face } : null,
-      );
+      const nextHover =
+        hit && hit.face ? { boxId: hit.boxId, face: hit.face } : null;
+      syncHoverHighlight(nextHover, true);
+      propsRef.current.onHoverFaceChange?.(nextHover);
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (e.target !== domEl) return;
+      syncHoverHighlight(null, false);
+      propsRef.current.onHoverFaceChange?.(null);
     };
 
     const onDrop = (e: DragEvent) => {
       if (propsRef.current.mode !== "scene") return;
       e.preventDefault();
+      syncHoverHighlight(null, false);
       const rawId = e.dataTransfer?.getData("text/ruimtes-item-id");
       const itemId = Number(rawId);
-      if (!itemId) return;
+      if (!itemId) {
+        propsRef.current.onHoverFaceChange?.(null);
+        return;
+      }
       updateNdc(e.clientX, e.clientY);
       const hit = raycastBoxes();
       if (hit && hit.face) {
@@ -660,6 +879,7 @@ export function Theater3DCanvas({
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     domEl.addEventListener("dragover", onDragOver);
+    domEl.addEventListener("dragleave", onDragLeave);
     domEl.addEventListener("drop", onDrop);
 
     let animId = 0;
@@ -686,10 +906,15 @@ export function Theater3DCanvas({
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       domEl.removeEventListener("dragover", onDragOver);
+      domEl.removeEventListener("dragleave", onDragLeave);
       domEl.removeEventListener("drop", onDrop);
       controls.dispose();
       boxGeo.dispose();
       edgesGeo.dispose();
+      highlightPlaneGeo.dispose();
+      highlightMat.dispose();
+      dragHighlightTex.dispose();
+      hoverHighlightTex.dispose();
       floorGeo.dispose();
       floorMat.dispose();
       for (const tex of textureCache.values()) tex.dispose();
@@ -711,6 +936,14 @@ export function Theater3DCanvas({
     selectedBoxId,
     selectedFaceKey,
   ]);
+
+  // Keep hover/drag face highlight in sync with React state
+  useEffect(() => {
+    sceneRefs.current?.syncHoverHighlight(
+      hoverFace ?? null,
+      Boolean(isDraggingItem || hasActiveBrush),
+    );
+  }, [hoverFace, isDraggingItem, hasActiveBrush, boxes, mode]);
 
   // Switch camera preset (3D Orbit vs Top-Down)
   useEffect(() => {

@@ -79,6 +79,7 @@ export interface Box3D {
   id: string;
   label?: string;
   position: Vec3;
+  size?: Vec3;
   rotY: number;
   faceWarps?: Partial<Record<BoxFace, QuadCorners>>;
 }

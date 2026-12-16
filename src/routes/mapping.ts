@@ -71,6 +71,16 @@ function sanitizeQuadOffset(raw: unknown): QuadCorners | null {
   return pts as QuadCorners;
 }
 
+function sanitizeBoxSize(raw: unknown): Vec3 | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const x = isFiniteNum(obj.x) ? clamp(Math.round(obj.x * 2) / 2, 0.5, 8) : 1;
+  const y = isFiniteNum(obj.y) ? clamp(Math.round(obj.y * 2) / 2, 0.5, 8) : 1;
+  const z = isFiniteNum(obj.z) ? clamp(Math.round(obj.z * 2) / 2, 0.5, 8) : 1;
+  if (x === 1 && y === 1 && z === 1) return undefined;
+  return { x, y, z };
+}
+
 function sanitizeBoxes(raw: unknown): Box3D[] {
   if (!Array.isArray(raw)) return [];
   const out: Box3D[] = [];
@@ -87,6 +97,10 @@ function sanitizeBoxes(raw: unknown): Box3D[] {
     seen.add(id);
 
     const box: Box3D = { id, position, rotY };
+    const size = sanitizeBoxSize(obj.size);
+    if (size) {
+      box.size = size;
+    }
     if (typeof obj.label === "string" && obj.label.trim()) {
       box.label = obj.label.trim().slice(0, 60);
     }

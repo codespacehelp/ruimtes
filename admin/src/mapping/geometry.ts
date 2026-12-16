@@ -6,6 +6,7 @@ import type {
   ProjectorConfig,
   QuadCorners,
   QuadPoint,
+  Vec3,
 } from "../types";
 
 export const STAGE_ASPECT = 16 / 9;
@@ -44,6 +45,172 @@ export function parseFaceKey(
   const face = key.slice(idx + 1) as BoxFace;
   if (!ALL_FACES.includes(face)) return null;
   return { boxId, face };
+}
+
+export function getBoxSize(box: Pick<Box3D, "size">): Vec3 {
+  return {
+    x: box.size?.x && box.size.x > 0 ? box.size.x : 1,
+    y: box.size?.y && box.size.y > 0 ? box.size.y : 1,
+    z: box.size?.z && box.size.z > 0 ? box.size.z : 1,
+  };
+}
+
+export function getFaceDimensions(
+  box: Pick<Box3D, "size">,
+  face: BoxFace,
+): { width: number; height: number } {
+  const { x, y, z } = getBoxSize(box);
+  if (face === "front" || face === "back") return { width: x, height: y };
+  if (face === "left" || face === "right") return { width: z, height: y };
+  return { width: x, height: z };
+}
+
+export function formatBoxSize(size: Vec3): string {
+  const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+  if (size.z === 1) return `${fmt(size.x)}×${fmt(size.y)}`;
+  return `${fmt(size.x)}×${fmt(size.y)}×${fmt(size.z)}`;
+}
+
+export interface MergeCandidate {
+  otherBox: Box3D;
+  otherIndex: number;
+  axis: "x" | "y" | "z";
+  mergedSize: Vec3;
+  mergedPosition: Vec3;
+  distance: number;
+}
+
+function angleDiffMod180(aDeg: number, bDeg: number): number {
+  const diff = (((aDeg - bDeg) % 180) + 180) % 180;
+  return Math.min(diff, 180 - diff);
+}
+
+/**
+ * Finds adjacent boxes with a matching orientation that can be merged with
+ * `box` into a single larger box (e.g., two 1×1×1 boxes side-by-side → 2×1×1).
+ */
+export function findMergeableNeighbors(
+  box: Box3D,
+  allBoxes: Box3D[],
+): MergeCandidate[] {
+  const sa = getBoxSize(box);
+  const rad = THREE.MathUtils.degToRad(box.rotY);
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const centerA = {
+    x: box.position.x,
+    y: box.position.y + sa.y * 0.5,
+    z: box.position.z,
+  };
+
+  const candidates: MergeCandidate[] = [];
+
+  for (let i = 0; i < allBoxes.length; i++) {
+    const other = allBoxes[i];
+    if (other.id === box.id) continue;
+    if (angleDiffMod180(box.rotY, other.rotY) > 12) continue;
+
+    const sb = getBoxSize(other);
+    const centerB = {
+      x: other.position.x,
+      y: other.position.y + sb.y * 0.5,
+      z: other.position.z,
+    };
+
+    const wx = centerB.x - centerA.x;
+    const wy = centerB.y - centerA.y;
+    const wz = centerB.z - centerA.z;
+
+    // World delta rotated by -rotY into box A's local frame
+    // Local +X in world is (cos, 0, -sin); local +Z in world is (sin, 0, cos)
+    const lx = wx * cos - wz * sin;
+    const ly = wy;
+    const lz = wx * sin + wz * cos;
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    // 1. Side-by-side along local X (width)
+    if (
+      Math.abs(sa.y - sb.y) < 0.05 &&
+      Math.abs(sa.z - sb.z) < 0.05 &&
+      Math.abs(ly) < 0.25 &&
+      Math.abs(lz) < 0.35
+    ) {
+      const expected = (sa.x + sb.x) * 0.5;
+      const gap = Math.abs(Math.abs(lx) - expected);
+      if (gap < 0.45) {
+        const dir = lx >= 0 ? 1 : -1;
+        const shiftLocalX = dir * (sb.x * 0.5);
+        const newX = round2(box.position.x + shiftLocalX * cos);
+        const newZ = round2(box.position.z - shiftLocalX * sin);
+        const newY = round2((box.position.y + other.position.y) * 0.5);
+        candidates.push({
+          otherBox: other,
+          otherIndex: i,
+          axis: "x",
+          mergedSize: { x: round2(sa.x + sb.x), y: sa.y, z: sa.z },
+          mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
+          distance: Math.hypot(gap, ly, lz),
+        });
+        continue;
+      }
+    }
+
+    // 2. Stacked along local Y (height)
+    if (
+      Math.abs(sa.x - sb.x) < 0.05 &&
+      Math.abs(sa.z - sb.z) < 0.05 &&
+      Math.abs(lx) < 0.35 &&
+      Math.abs(lz) < 0.35
+    ) {
+      const expected = (sa.y + sb.y) * 0.5;
+      const gap = Math.abs(Math.abs(ly) - expected);
+      if (gap < 0.35) {
+        candidates.push({
+          otherBox: other,
+          otherIndex: i,
+          axis: "y",
+          mergedSize: { x: sa.x, y: round2(sa.y + sb.y), z: sa.z },
+          mergedPosition: {
+            x: box.position.x,
+            y: round2(Math.min(box.position.y, other.position.y)),
+            z: box.position.z,
+          },
+          distance: Math.hypot(lx, gap, lz),
+        });
+        continue;
+      }
+    }
+
+    // 3. Front-to-back along local Z (depth)
+    if (
+      Math.abs(sa.x - sb.x) < 0.05 &&
+      Math.abs(sa.y - sb.y) < 0.05 &&
+      Math.abs(lx) < 0.35 &&
+      Math.abs(ly) < 0.25
+    ) {
+      const expected = (sa.z + sb.z) * 0.5;
+      const gap = Math.abs(Math.abs(lz) - expected);
+      if (gap < 0.45) {
+        const dir = lz >= 0 ? 1 : -1;
+        const shiftLocalZ = dir * (sb.z * 0.5);
+        const newX = round2(box.position.x + shiftLocalZ * sin);
+        const newZ = round2(box.position.z + shiftLocalZ * cos);
+        const newY = round2((box.position.y + other.position.y) * 0.5);
+        candidates.push({
+          otherBox: other,
+          otherIndex: i,
+          axis: "z",
+          mergedSize: { x: sa.x, y: sa.y, z: round2(sa.z + sb.z) },
+          mergedPosition: { x: newX, y: Math.max(0, newY), z: newZ },
+          distance: Math.hypot(lx, ly, gap),
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.distance - b.distance);
+  return candidates;
 }
 
 export function createZeroWarp(): QuadCorners {
@@ -194,6 +361,7 @@ export function projectBoxesForBeamer(
 
   for (let bIdx = 0; bIdx < boxes.length; bIdx++) {
     const box = boxes[bIdx];
+    const { x: sx, y: sy, z: sz } = getBoxSize(box);
     const rad = THREE.MathUtils.degToRad(box.rotY);
     const quat = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
@@ -201,16 +369,20 @@ export function projectBoxesForBeamer(
     );
     const center = new THREE.Vector3(
       box.position.x,
-      box.position.y + 0.5,
+      box.position.y + sy * 0.5,
       box.position.z,
     );
 
     for (const face of ALL_FACES) {
       const def = FACE_LOCAL_CORNERS[face];
       const worldNormal = new THREE.Vector3(...def.normal).applyQuaternion(quat);
-      const faceCenterWorld = worldNormal
-        .clone()
-        .multiplyScalar(0.5)
+      const faceCenterLocal = new THREE.Vector3(
+        def.normal[0] * sx * 0.5,
+        def.normal[1] * sy * 0.5,
+        def.normal[2] * sz * 0.5,
+      );
+      const faceCenterWorld = faceCenterLocal
+        .applyQuaternion(quat)
         .add(center);
 
       // Backface culling from projector viewpoint
@@ -220,7 +392,11 @@ export function projectBoxesForBeamer(
       let behindCamera = false;
       const basePts: QuadPoint[] = [];
       for (const localPt of def.corners) {
-        const worldPt = new THREE.Vector3(...localPt)
+        const worldPt = new THREE.Vector3(
+          localPt[0] * sx,
+          localPt[1] * sy,
+          localPt[2] * sz,
+        )
           .applyQuaternion(quat)
           .add(center);
         const viewPt = worldPt.clone().applyMatrix4(cam.matrixWorldInverse);

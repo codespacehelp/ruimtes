@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Box,
   Check,
+  Combine,
   Compass,
   Copy,
   Crosshair,
@@ -48,11 +49,16 @@ import {
   DEFAULT_PROJECTOR,
   FACE_LABELS,
   faceKey,
+  findMergeableNeighbors,
+  formatBoxSize,
   generateSpatialStarterBoxes,
+  getBoxSize,
+  getFaceDimensions,
   makeId,
   parseFaceKey,
   pointInQuad,
   projectBoxesForBeamer,
+  type MergeCandidate,
 } from "./geometry";
 import {
   createMappingChannel,
@@ -197,6 +203,7 @@ export function MappingWorkspace() {
     boxId: string;
     face: BoxFace;
   } | null>(null);
+  const [isDraggingItem, setIsDraggingItem] = useState(false);
 
   // Library sidebar filter (Scene mode)
   const [libSearch, setLibSearch] = useState("");
@@ -555,11 +562,20 @@ export function MappingWorkspace() {
   }, [handleSaveAll, mode, selectedBoxId, selectedFaceKey, selectedCornerIdx]);
 
   // 3D Box actions
-  const addBoxAt = (x: number, y: number, z: number, rotY = 0) => {
+  const addBoxAt = (
+    x: number,
+    y: number,
+    z: number,
+    rotY = 0,
+    size?: { x: number; y: number; z: number },
+  ) => {
     const created: Box3D = {
       id: makeId("box"),
       label: String(boxes.length + 1),
       position: { x, y, z },
+      ...(size && (size.x !== 1 || size.y !== 1 || size.z !== 1)
+        ? { size }
+        : {}),
       rotY,
     };
     setBoxes((prev) => [...prev, created]);
@@ -572,6 +588,53 @@ export function MappingWorkspace() {
       prev.map((b) => (b.id === boxId ? { ...b, ...patch } : b)),
     );
     setSetupDirty(true);
+  };
+
+  const updateBoxSize = (
+    boxId: string,
+    nextSize: { x: number; y: number; z: number },
+  ) => {
+    const clamped = {
+      x: Math.max(0.5, Math.min(8, Math.round(nextSize.x * 2) / 2)),
+      y: Math.max(0.5, Math.min(8, Math.round(nextSize.y * 2) / 2)),
+      z: Math.max(0.5, Math.min(8, Math.round(nextSize.z * 2) / 2)),
+    };
+    const isUnit = clamped.x === 1 && clamped.y === 1 && clamped.z === 1;
+    setBoxes((prev) =>
+      prev.map((b) =>
+        b.id === boxId
+          ? {
+              ...b,
+              size: isUnit ? undefined : clamped,
+              faceWarps: undefined,
+            }
+          : b,
+      ),
+    );
+    setSetupDirty(true);
+  };
+
+  const mergeWithNeighbor = (primaryBoxId: string, cand: MergeCandidate) => {
+    setBoxes((prev) =>
+      prev
+        .filter((b) => b.id !== cand.otherBox.id)
+        .map((b) =>
+          b.id === primaryBoxId
+            ? {
+                ...b,
+                position: cand.mergedPosition,
+                size: cand.mergedSize,
+                faceWarps: undefined,
+              }
+            : b,
+        ),
+    );
+    setPlacements((prev) =>
+      prev.filter((p) => p.boxId !== cand.otherBox.id),
+    );
+    setSelectedBoxId(primaryBoxId);
+    setSetupDirty(true);
+    setSceneDirty(true);
   };
 
   const moveBoxXZ = useCallback((boxId: string, x: number, z: number) => {
@@ -596,6 +659,9 @@ export function MappingWorkspace() {
       });
       setSelectedFaceKey(faceKey(boxId, face));
       setSceneDirty(true);
+      setShowTestPattern(false);
+      setIsDraggingItem(false);
+      setHoverFace(null);
     },
     [],
   );
@@ -698,6 +764,16 @@ export function MappingWorkspace() {
     [boxes, selectedBoxId],
   );
 
+  const selectedBoxSize = useMemo(
+    () => (selectedBox ? getBoxSize(selectedBox) : { x: 1, y: 1, z: 1 }),
+    [selectedBox],
+  );
+
+  const mergeCandidates = useMemo(
+    () => (selectedBox ? findMergeableNeighbors(selectedBox, boxes) : []),
+    [selectedBox, boxes],
+  );
+
   const selectedProjectedFace = useMemo(
     () => projectedFaces.find((f) => f.key === selectedFaceKey) ?? null,
     [projectedFaces, selectedFaceKey],
@@ -727,7 +803,10 @@ export function MappingWorkspace() {
     if (!hoverFace) return null;
     const idx = boxes.findIndex((b) => b.id === hoverFace.boxId);
     if (idx < 0) return null;
-    return `Doos #${boxes[idx].label || idx + 1} · ${FACE_LABELS[hoverFace.face]}`;
+    const box = boxes[idx];
+    const dims = getFaceDimensions(box, hoverFace.face);
+    const dimText = `${dims.width}×${dims.height}`;
+    return `Doos #${box.label || idx + 1} · ${FACE_LABELS[hoverFace.face]} (${dimText})`;
   }, [hoverFace, boxes]);
 
   const isDirty = setupDirty || sceneDirty;
@@ -950,8 +1029,12 @@ export function MappingWorkspace() {
               </button>
             </div>
 
-            {hoverBoxLabel && mode === "scene" && stageView !== "beamer" && (
-              <span className="mapping-hover-pill">{hoverBoxLabel}</span>
+            {hoverBoxLabel && mode === "scene" && (
+              <span
+                className={`mapping-hover-pill ${isDraggingItem ? "is-dropping" : ""}`}
+              >
+                {isDraggingItem ? `Loslaten op ${hoverBoxLabel}` : hoverBoxLabel}
+              </span>
             )}
           </div>
 
@@ -962,7 +1045,21 @@ export function MappingWorkspace() {
                 className="mapping-stage"
                 onPointerDown={handleBeamerPointerDown}
                 onDragOver={(e) => {
-                  if (mode === "scene") e.preventDefault();
+                  if (mode !== "scene") return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "copy";
+                  const { nx, ny } = getBeamerNormalized(e.clientX, e.clientY);
+                  const hit = [...projectedFaces]
+                    .reverse()
+                    .find((f) => pointInQuad(nx, ny, f.quad));
+                  setHoverFace(
+                    hit ? { boxId: hit.boxId, face: hit.face } : null,
+                  );
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) {
+                    setHoverFace(null);
+                  }
                 }}
                 onDrop={(e) => {
                   if (mode !== "scene") return;
@@ -970,6 +1067,8 @@ export function MappingWorkspace() {
                   const itemId = Number(
                     e.dataTransfer.getData("text/ruimtes-item-id"),
                   );
+                  setHoverFace(null);
+                  setIsDraggingItem(false);
                   if (!itemId) return;
                   const { nx, ny } = getBeamerNormalized(e.clientX, e.clientY);
                   const hit = [...projectedFaces]
@@ -1009,29 +1108,55 @@ export function MappingWorkspace() {
                         4) *
                       562.5;
                     const isSelected = f.key === selectedFaceKey;
+                    const isHovered =
+                      mode === "scene" &&
+                      hoverFace?.boxId === f.boxId &&
+                      hoverFace?.face === f.face;
                     return (
                       <g key={f.key}>
                         <polygon
                           points={pts}
-                          fill="transparent"
-                          stroke={
-                            isSelected
-                              ? "#facc15"
-                              : mode === "calibrate"
-                                ? "rgba(56, 189, 248, 0.7)"
-                                : "rgba(255, 255, 255, 0.25)"
+                          fill={
+                            isHovered
+                              ? isDraggingItem
+                                ? "rgba(56, 189, 248, 0.36)"
+                                : "rgba(56, 189, 248, 0.16)"
+                              : "transparent"
                           }
-                          strokeWidth={isSelected ? 2.2 : 1.1}
+                          stroke={
+                            isHovered
+                              ? "#38bdf8"
+                              : isSelected
+                                ? "#facc15"
+                                : mode === "calibrate"
+                                  ? "rgba(56, 189, 248, 0.7)"
+                                  : "rgba(255, 255, 255, 0.25)"
+                          }
+                          strokeWidth={
+                            isHovered
+                              ? isDraggingItem
+                                ? 4
+                                : 2.5
+                              : isSelected
+                                ? 2.2
+                                : 1.1
+                          }
                         />
-                        {mode === "calibrate" && (
+                        {(mode === "calibrate" ||
+                          (isHovered && isDraggingItem)) && (
                           <text
                             x={cx}
                             y={cy + 4}
                             textAnchor="middle"
-                            fontSize="11"
+                            fontSize={isHovered && isDraggingItem ? "13" : "11"}
+                            fontWeight={isHovered && isDraggingItem ? "700" : "400"}
                             fontFamily="ui-monospace, monospace"
                             fill={
-                              isSelected ? "#facc15" : "rgba(255,255,255,0.8)"
+                              isHovered && isDraggingItem
+                                ? "#ffffff"
+                                : isSelected
+                                  ? "#facc15"
+                                  : "rgba(255,255,255,0.8)"
                             }
                           >
                             #{f.boxLabel}·{FACE_LABELS[f.face]}
@@ -1099,6 +1224,9 @@ export function MappingWorkspace() {
                   showTestPattern={showTestPattern}
                   selectedBoxId={selectedBoxId}
                   selectedFaceKey={selectedFaceKey}
+                  hoverFace={hoverFace}
+                  isDraggingItem={isDraggingItem}
+                  hasActiveBrush={activeBrushItemId !== null}
                   onSelectBox={setSelectedBoxId}
                   onMoveBox={moveBoxXZ}
                   onPlaceBoxAt={(x, z) => {
@@ -1171,11 +1299,32 @@ export function MappingWorkspace() {
                     }}
                   >
                     <Plus size={14} />
-                    <span>+ 1×1×1 Doos</span>
+                    <span>+ 1×1 Doos</span>
                   </button>
                   <button
                     type="button"
-                    className={`btn ${placeOnFloor ? "btn-primary" : ""}`}
+                    className="btn"
+                    onClick={() => {
+                      const offset = (boxes.length % 5) * 0.4 - 0.8;
+                      addBoxAt(
+                        Math.round(offset * 10) / 10,
+                        0,
+                        Math.round((Math.random() * 1.4 - 0.7) * 10) / 10,
+                        0,
+                        { x: 2, y: 1, z: 1 },
+                      );
+                    }}
+                    title="Plaats meteen een brede 2×1 doos"
+                  >
+                    <Plus size={14} />
+                    <span>+ 2×1 Doos</span>
+                  </button>
+                </div>
+
+                <div className="mapping-tool-row">
+                  <button
+                    type="button"
+                    className={`btn mapping-full-btn ${placeOnFloor ? "btn-primary" : ""}`}
                     onClick={() => setPlaceOnFloor((v) => !v)}
                     title="Klik ergens op de 3D-vloer om een doos neer te zetten"
                   >
@@ -1198,7 +1347,8 @@ export function MappingWorkspace() {
                 <div className="mapping-panel-section">
                   <div className="mapping-selected-header">
                     <h3 className="mapping-panel-title">
-                      Doos #{selectedBox.label || "?"}
+                      Doos #{selectedBox.label || "?"} ·{" "}
+                      {formatBoxSize(selectedBoxSize)}
                     </h3>
                     <button
                       type="button"
@@ -1206,16 +1356,127 @@ export function MappingWorkspace() {
                       onClick={() =>
                         addBoxAt(
                           selectedBox.position.x,
-                          selectedBox.position.y + 1,
+                          selectedBox.position.y + selectedBoxSize.y,
                           selectedBox.position.z,
                           selectedBox.rotY,
                         )
                       }
-                      title="Plaats een 1×1×1 doos recht bovenop deze doos"
+                      title="Plaats een doos recht bovenop deze doos"
                     >
                       <Layers size={13} />
                       <span>Stapel erboven</span>
                     </button>
+                  </div>
+
+                  {mergeCandidates.length > 0 && (
+                    <div className="mapping-merge-box">
+                      <span className="mapping-merge-label">
+                        Naastgelegen doos gevonden
+                      </span>
+                      {mergeCandidates.map((cand) => (
+                        <button
+                          key={cand.otherBox.id}
+                          type="button"
+                          className="btn btn-primary mapping-full-btn"
+                          onClick={() => mergeWithNeighbor(selectedBox.id, cand)}
+                          title={`Voeg samen met doos #${cand.otherBox.label || cand.otherIndex + 1} tot één ${formatBoxSize(cand.mergedSize)} doos`}
+                        >
+                          <Combine size={14} />
+                          <span>
+                            Voeg samen met #
+                            {cand.otherBox.label || cand.otherIndex + 1} →{" "}
+                            {formatBoxSize(cand.mergedSize)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="mapping-field">
+                    <span>Afmetingen (units)</span>
+                    <div className="mapping-angle-pills">
+                      {[
+                        { label: "1×1", x: 1, y: 1, z: 1 },
+                        { label: "2×1", x: 2, y: 1, z: 1 },
+                        { label: "1×2", x: 1, y: 2, z: 1 },
+                        { label: "2×2", x: 2, y: 2, z: 1 },
+                        { label: "3×1", x: 3, y: 1, z: 1 },
+                      ].map((preset) => {
+                        const isActive =
+                          selectedBoxSize.x === preset.x &&
+                          selectedBoxSize.y === preset.y &&
+                          selectedBoxSize.z === preset.z;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className={`mapping-size-pill tabular ${isActive ? "is-active" : ""}`}
+                            onClick={() =>
+                              updateBoxSize(selectedBox.id, {
+                                x: preset.x,
+                                y: preset.y,
+                                z: preset.z,
+                              })
+                            }
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="mapping-vec3-grid">
+                      <label className="mapping-field">
+                        <span>Breedte</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0.5}
+                          max={8}
+                          className="mapping-input tabular"
+                          value={selectedBoxSize.x}
+                          onChange={(e) =>
+                            updateBoxSize(selectedBox.id, {
+                              ...selectedBoxSize,
+                              x: Number(e.target.value) || 1,
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="mapping-field">
+                        <span>Hoogte</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0.5}
+                          max={8}
+                          className="mapping-input tabular"
+                          value={selectedBoxSize.y}
+                          onChange={(e) =>
+                            updateBoxSize(selectedBox.id, {
+                              ...selectedBoxSize,
+                              y: Number(e.target.value) || 1,
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="mapping-field">
+                        <span>Diepte</span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={0.5}
+                          max={8}
+                          className="mapping-input tabular"
+                          value={selectedBoxSize.z}
+                          onChange={(e) =>
+                            updateBoxSize(selectedBox.id, {
+                              ...selectedBoxSize,
+                              z: Number(e.target.value) || 1,
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   <label className="mapping-field">
@@ -1362,7 +1623,7 @@ export function MappingWorkspace() {
                   </button>
                 </div>
                 <div className="mapping-stat-row">
-                  <span>Aantal 1×1×1 dozen</span>
+                  <span>Aantal dozen</span>
                   <strong className="tabular">{boxes.length}</strong>
                 </div>
                 {activeSetupId && (
@@ -1738,6 +1999,11 @@ export function MappingWorkspace() {
                             String(item.id),
                           );
                           e.dataTransfer.effectAllowed = "copy";
+                          setIsDraggingItem(true);
+                        }}
+                        onDragEnd={() => {
+                          setIsDraggingItem(false);
+                          setHoverFace(null);
                         }}
                         onClick={() =>
                           setActiveBrushItemId(isBrush ? null : item.id)

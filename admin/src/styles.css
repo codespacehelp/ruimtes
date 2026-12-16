@@ -1969,6 +1969,30 @@ dialog::backdrop {
   color: var(--ink);
 }
 
+.mapping-hover-pill.is-dropping {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.mapping-merge-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
+}
+
+.mapping-merge-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
 .mapping-stage-3d {
   aspect-ratio: auto;
   height: 100%;

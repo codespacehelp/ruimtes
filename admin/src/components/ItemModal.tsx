@@ -267,25 +267,22 @@ export function ItemModal({
                   {previewUrl ? "Vervang afbeelding" : "Kies bestand"}
                 </span>
               </button>
-              {file ? (
+              {(file || item || potPreview) && (
                 <span className="meta-hint tabular">
-                  {formatFileSize(file.size)}
-                  {potPreview
-                    ? ` · POT ${potPreview.width}×${potPreview.height}`
-                    : ""}
+                  {[
+                    file
+                      ? formatFileSize(file.size)
+                      : item
+                        ? formatFileSize(item.fileSize)
+                        : null,
+                    potPreview
+                      ? `${potPreview.width}×${potPreview.height} px`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
-              ) : item ? (
-                <span className="meta-hint tabular">
-                  {formatFileSize(item.fileSize)}
-                  {potPreview
-                    ? ` · POT ${potPreview.width}×${potPreview.height}`
-                    : ""}
-                </span>
-              ) : potPreview ? (
-                <span className="meta-hint tabular">
-                  POT {potPreview.width}×{potPreview.height}
-                </span>
-              ) : null}
+              )}
             </div>
           </div>
 

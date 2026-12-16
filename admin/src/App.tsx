@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Moon, Plus, Search, Sun, X } from "lucide-react";
 import { useFacets, useItems } from "./api/queries";
 import { useUiStore } from "./store/uiStore";
+import { getPreviewBgValue, PREVIEW_BG_OPTIONS } from "./lib/colors";
 import { FilterBar } from "./components/FilterBar";
 import { ItemCard } from "./components/ItemCard";
 import { ItemModal } from "./components/ItemModal";
@@ -9,10 +10,12 @@ import { ItemModal } from "./components/ItemModal";
 export function App() {
   const {
     darkMode,
+    previewBg,
     filters,
     editingItem,
     createModalOpen,
     toggleDarkMode,
+    setPreviewBg,
     setQuery,
     toggleTag,
     clearFilters,
@@ -28,6 +31,13 @@ export function App() {
       darkMode ? "dark" : "light",
     );
   }, [darkMode]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--canvas-bg",
+      getPreviewBgValue(previewBg),
+    );
+  }, [previewBg]);
 
   const itemsQuery = useItems(filters);
   const facetsQuery = useFacets();
@@ -86,6 +96,33 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
+          <div
+            className="bg-picker"
+            role="radiogroup"
+            aria-label="Achtergrondkleur voorbeelden"
+            title="Achtergrondkleur voorbeelden"
+          >
+            {PREVIEW_BG_OPTIONS.map((opt) => {
+              const active = previewBg === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={`Achtergrond: ${opt.label}`}
+                  title={`Achtergrond: ${opt.label}`}
+                  className={`bg-swatch-btn ${active ? "is-active" : ""}`}
+                  onClick={() => setPreviewBg(opt.id)}
+                >
+                  <span
+                    className="bg-swatch-fill"
+                    style={{ backgroundColor: opt.value }}
+                  />
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             className="btn-primary"

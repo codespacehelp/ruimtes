@@ -31,6 +31,31 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export interface PreviewBgOption {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export const PREVIEW_BG_OPTIONS: PreviewBgOption[] = [
+  { id: "gray", label: "Grijs", value: "oklch(92% 0 0)" },
+  { id: "white", label: "Wit", value: "oklch(100% 0 0)" },
+  { id: "black", label: "Zwart", value: "oklch(16% 0 0)" },
+  { id: "red", label: "Rood", value: "oklch(62% 0.19 25)" },
+  { id: "yellow", label: "Geel", value: "oklch(88% 0.16 95)" },
+  { id: "green", label: "Groen", value: "oklch(68% 0.15 145)" },
+  { id: "blue", label: "Blauw", value: "oklch(62% 0.15 250)" },
+];
+
+export const DEFAULT_PREVIEW_BG = "gray";
+
+export function getPreviewBgValue(id: string): string {
+  return (
+    PREVIEW_BG_OPTIONS.find((opt) => opt.id === id)?.value ??
+    PREVIEW_BG_OPTIONS[0].value
+  );
+}
+
 export function formatUnits(width: number, height: number): string {
   return `${width} × ${height} u`;
 }

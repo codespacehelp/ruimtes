@@ -1,15 +1,18 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Item, ItemFilters } from "../types";
+import { DEFAULT_PREVIEW_BG } from "../lib/colors";
 
 interface UiState {
   darkMode: boolean;
+  previewBg: string;
   filters: ItemFilters;
   editingItem: Item | null;
   createModalOpen: boolean;
   tagsExpanded: boolean;
 
   toggleDarkMode: () => void;
+  setPreviewBg: (previewBg: string) => void;
   setQuery: (q: string) => void;
   toggleTag: (tag: string) => void;
   toggleColor: (color: string) => void;
@@ -36,12 +39,14 @@ export const useUiStore = create<UiState>()(
   persist(
     (set) => ({
       darkMode: false,
+      previewBg: DEFAULT_PREVIEW_BG,
       filters: emptyFilters,
       editingItem: null,
       createModalOpen: false,
       tagsExpanded: false,
 
       toggleDarkMode: () => set((s) => ({ darkMode: !s.darkMode })),
+      setPreviewBg: (previewBg) => set({ previewBg }),
       setQuery: (q) => set((s) => ({ filters: { ...s.filters, q } })),
       toggleTag: (tag) =>
         set((s) => {
@@ -92,7 +97,10 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "ruimtes-ui",
-      partialize: (state) => ({ darkMode: state.darkMode }),
+      partialize: (state) => ({
+        darkMode: state.darkMode,
+        previewBg: state.previewBg,
+      }),
     },
   ),
 );

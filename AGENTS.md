@@ -26,6 +26,15 @@ Beheerapplicatie voor beelden en metadata (naam, bestandsnaam, afmetingen in **u
 - Geen login/authenticatie voorlopig; de interface staat bewust open.
 - Geen Cloudflare Images-integratie voorlopig; originele beelden staan in R2 en worden geserveerd via `/media/:key`.
 
+## UI-wijzigingen & Screenshots
+
+Bij zichtbare UI-wijzigingen neemt de agent zelf **voor- en na-screenshots** en toont die aan de gebruiker, zodat de gebruiker het verschil meteen kan vergelijken zonder zelf lokaal een server te moeten starten:
+
+1. Neem eerst een **voor-screenshot** van de huidige staat (via de lokale dev-server of de live site) voordat je de UI-wijziging doorvoert.
+2. Voer de wijziging door, bouw de admin UI (`npm run build`) en start tijdelijk de lokale server (`npm run dev` / `wrangler dev` op `http://localhost:8787`).
+3. Neem een **na-screenshot** (van dezelfde weergave/toestanden, inclusief eventuele nieuwe interacties) en stop de tijdelijke server nadien weer.
+4. Presenteer de voor- en na-screenshots overzichtelijk aan de gebruiker.
+
 ## Commando's
 
 ```bash

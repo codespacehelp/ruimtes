@@ -9,5 +9,12 @@ app.route("/api", apiRoutes);
 app.route("/media", mediaRoutes);
 
 app.get("/api/health", (c) => c.json({ ok: true }));
+app.get("/api/version", (c) =>
+  c.json({
+    ok: true,
+    commit: c.env.GIT_SHA ?? "dev",
+    deployedAt: c.env.DEPLOYED_AT ?? null,
+  }),
+);
 
 export default app;

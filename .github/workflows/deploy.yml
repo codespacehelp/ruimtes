@@ -22,8 +22,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+      - name: Capture deploy metadata
+        id: meta
+        run: echo "deployed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --var GIT_SHA:${{ github.sha }} --var DEPLOYED_AT:${{ steps.meta.outputs.deployed_at }}

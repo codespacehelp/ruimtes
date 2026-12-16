@@ -2,6 +2,8 @@ export interface Bindings {
   DB: D1Database;
   MEDIA_BUCKET: R2Bucket;
   ASSETS?: Fetcher;
+  GIT_SHA?: string;
+  DEPLOYED_AT?: string;
 }
 
 export interface ItemRow {

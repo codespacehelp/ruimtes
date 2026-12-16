@@ -35,6 +35,15 @@ Bij zichtbare UI-wijzigingen neemt de agent zelf **voor- en na-screenshots** en 
 3. Neem een **na-screenshot** (van dezelfde weergave/toestanden, inclusief eventuele nieuwe interacties) en stop de tijdelijke server nadien weer.
 4. Presenteer de voor- en na-screenshots overzichtelijk aan de gebruiker.
 
+## Lokale setup (nieuwe checkout / worktree)
+
+Voer bij een nieuwe checkout of verse omgeving eerst deze stappen uit voordat je de dev-server start:
+
+```bash
+npm install          # Installeer alle Node dependencies
+npm run seed:local   # Pas schema.sql toe en seed lokale D1-database en R2-bucket (Tags Ruimtes.xlsx + media/)
+```
+
 ## Commando's
 
 ```bash

@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS items (
   height REAL NOT NULL DEFAULT 1,
   content_type TEXT NOT NULL DEFAULT 'image/png',
   file_size INTEGER NOT NULL DEFAULT 0,
+  framing_json TEXT DEFAULT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

@@ -6,6 +6,19 @@ export interface Bindings {
   DEPLOYED_AT?: string;
 }
 
+export type FramingAlign = "center" | "bottom";
+export type NoiseFilterLevel = "off" | "normal" | "strong";
+
+export interface FramingSettings {
+  enabled: boolean;
+  padding: number;
+  align: FramingAlign;
+  noiseFilter: NoiseFilterLevel;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
 export interface ItemRow {
   id: number;
   name: string;
@@ -15,6 +28,7 @@ export interface ItemRow {
   height: number;
   content_type: string;
   file_size: number;
+  framing_json: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -33,6 +47,7 @@ export interface ItemDTO {
   height: number;
   contentType: string;
   fileSize: number;
+  framing: FramingSettings | null;
   tags: string[];
   colors: string[];
   createdAt: string;

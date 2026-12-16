@@ -1,3 +1,9 @@
+import type {
+  FramingAlign,
+  FramingSettings,
+  NoiseFilterLevel,
+} from "../types";
+
 /**
  * Parse a comma/semicolon-separated list or array into deduplicated, trimmed lowercase strings.
  */
@@ -79,4 +85,53 @@ export function inferContentType(
   if (lower.endsWith(".svg")) return "image/svg+xml";
   if (lower.endsWith(".avif")) return "image/avif";
   return fallback;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function parseFraming(input: unknown): FramingSettings | null {
+  if (input === null || input === undefined || input === "") return null;
+
+  let obj: unknown = input;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed || trimmed === "null") return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) {
+    return null;
+  }
+
+  const record = obj as Record<string, unknown>;
+  const enabled = Boolean(record.enabled);
+  const rawPadding = Number(record.padding);
+  const padding = Number.isFinite(rawPadding) ? clamp(rawPadding, 0, 0.3) : 0.06;
+  const align: FramingAlign = record.align === "bottom" ? "bottom" : "center";
+  const noiseFilter: NoiseFilterLevel =
+    record.noiseFilter === "off" || record.noiseFilter === "strong"
+      ? record.noiseFilter
+      : "normal";
+  const rawZoom = Number(record.zoom);
+  const zoom = Number.isFinite(rawZoom) ? clamp(rawZoom, 0.25, 5) : 1;
+  const rawOffsetX = Number(record.offsetX);
+  const offsetX = Number.isFinite(rawOffsetX) ? clamp(rawOffsetX, -1, 1) : 0;
+  const rawOffsetY = Number(record.offsetY);
+  const offsetY = Number.isFinite(rawOffsetY) ? clamp(rawOffsetY, -1, 1) : 0;
+
+  return {
+    enabled,
+    padding: Math.round(padding * 1000) / 1000,
+    align,
+    noiseFilter,
+    zoom: Math.round(zoom * 1000) / 1000,
+    offsetX: Math.round(offsetX * 1000) / 1000,
+    offsetY: Math.round(offsetY * 1000) / 1000,
+  };
 }

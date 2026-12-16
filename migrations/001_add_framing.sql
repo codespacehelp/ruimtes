@@ -1,0 +1,1 @@
+ALTER TABLE items ADD COLUMN framing_json TEXT DEFAULT NULL;

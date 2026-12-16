@@ -1,3 +1,16 @@
+export type FramingAlign = "center" | "bottom";
+export type NoiseFilterLevel = "off" | "normal" | "strong";
+
+export interface FramingSettings {
+  enabled: boolean;
+  padding: number;
+  align: FramingAlign;
+  noiseFilter: NoiseFilterLevel;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
 export interface Item {
   id: number;
   name: string;
@@ -12,6 +25,7 @@ export interface Item {
   height: number;
   contentType: string;
   fileSize: number;
+  framing: FramingSettings | null;
   tags: string[];
   colors: string[];
   createdAt: string;

@@ -1,4 +1,9 @@
-import type { FacetsResponse, Item, ItemFilters } from "../types";
+import type {
+  FacetsResponse,
+  FramingSettings,
+  Item,
+  ItemFilters,
+} from "../types";
 
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -47,6 +52,7 @@ export interface CreateItemPayload {
   height: number;
   tags: string[];
   colors: string[];
+  framing?: FramingSettings | null;
 }
 
 export async function createItem(
@@ -62,6 +68,9 @@ export async function createItem(
   form.append("height", String(payload.height));
   form.append("tags", JSON.stringify(payload.tags));
   form.append("colors", JSON.stringify(payload.colors));
+  if (payload.framing !== undefined) {
+    form.append("framing", payload.framing ? JSON.stringify(payload.framing) : "");
+  }
 
   const res = await fetch("/api/items", {
     method: "POST",
@@ -81,6 +90,7 @@ export interface UpdateItemPayload {
   file?: File | null;
   thumb?: File | null;
   pot?: File | null;
+  framing?: FramingSettings | null;
 }
 
 export async function updateItem(
@@ -97,6 +107,12 @@ export async function updateItem(
     form.append("height", String(payload.height));
     form.append("tags", JSON.stringify(payload.tags));
     form.append("colors", JSON.stringify(payload.colors));
+    if (payload.framing !== undefined) {
+      form.append(
+        "framing",
+        payload.framing ? JSON.stringify(payload.framing) : "",
+      );
+    }
 
     const res = await fetch(`/api/items/${payload.id}`, {
       method: "PUT",
@@ -115,6 +131,7 @@ export async function updateItem(
       height: payload.height,
       tags: payload.tags,
       colors: payload.colors,
+      ...(payload.framing !== undefined ? { framing: payload.framing } : {}),
     }),
   });
   return handleJson<{ item: Item }>(res);

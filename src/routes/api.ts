@@ -4,6 +4,7 @@ import {
   inferContentType,
   normalizeStringList,
   parseDimension,
+  parseFraming,
   sanitizeFilename,
 } from "../lib/parse";
 import {
@@ -98,6 +99,7 @@ async function hydrateItems(
       height: row.height,
       contentType: row.content_type,
       fileSize: row.file_size,
+      framing: parseFraming(row.framing_json),
       tags: tagsByItem.get(row.id) ?? [],
       colors: colorsByItem.get(row.id) ?? [],
       createdAt: row.created_at,
@@ -265,6 +267,8 @@ apiRoutes.post("/items", async (c) => {
   const height = parseDimension(formData.get("height"));
   const tags = normalizeStringList(formData.get("tags"));
   const colors = normalizeStringList(formData.get("colors"));
+  const framing = parseFraming(formData.get("framing"));
+  const framingJson = framing ? JSON.stringify(framing) : null;
 
   if (!(file instanceof File) || file.size === 0) {
     return c.json({ error: "Een afbeeldingsbestand is verplicht." }, 400);
@@ -324,8 +328,8 @@ apiRoutes.post("/items", async (c) => {
   await Promise.all(uploads);
 
   const insertResult = await c.env.DB.prepare(
-    `INSERT INTO items (name, filename, r2_key, width, height, content_type, file_size)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (name, filename, r2_key, width, height, content_type, file_size, framing_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       rawName,
@@ -335,6 +339,7 @@ apiRoutes.post("/items", async (c) => {
       height,
       contentType,
       buffer.byteLength,
+      framingJson,
     )
     .run();
 
@@ -390,6 +395,7 @@ apiRoutes.put("/items/:id", async (c) => {
   let replacementFile: File | null = null;
   let thumbFile: File | null = null;
   let potFile: File | null = null;
+  let framingJson: string | null = existing.framing_json ?? null;
 
   if (contentTypeHeader.includes("multipart/form-data")) {
     const formData = await c.req.formData();
@@ -403,6 +409,10 @@ apiRoutes.put("/items/:id", async (c) => {
     if (formData.has("tags")) tags = normalizeStringList(formData.get("tags"));
     if (formData.has("colors"))
       colors = normalizeStringList(formData.get("colors"));
+    if (formData.has("framing")) {
+      const parsedFraming = parseFraming(formData.get("framing"));
+      framingJson = parsedFraming ? JSON.stringify(parsedFraming) : null;
+    }
 
     const maybeFile = formData.get("file");
     if (maybeFile instanceof File && maybeFile.size > 0) {
@@ -430,6 +440,10 @@ apiRoutes.put("/items/:id", async (c) => {
     if ("height" in body) height = parseDimension(body.height);
     if ("tags" in body) tags = normalizeStringList(body.tags);
     if ("colors" in body) colors = normalizeStringList(body.colors);
+    if ("framing" in body) {
+      const parsedFraming = parseFraming(body.framing);
+      framingJson = parsedFraming ? JSON.stringify(parsedFraming) : null;
+    }
   }
 
   if (!name) {
@@ -519,9 +533,19 @@ apiRoutes.put("/items/:id", async (c) => {
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE items
-       SET name = ?, filename = ?, r2_key = ?, width = ?, height = ?, content_type = ?, file_size = ?, updated_at = datetime('now')
+       SET name = ?, filename = ?, r2_key = ?, width = ?, height = ?, content_type = ?, file_size = ?, framing_json = ?, updated_at = datetime('now')
        WHERE id = ?`,
-    ).bind(name, filename, r2Key, width, height, fileContentType, fileSize, id),
+    ).bind(
+      name,
+      filename,
+      r2Key,
+      width,
+      height,
+      fileContentType,
+      fileSize,
+      framingJson,
+      id,
+    ),
   ];
 
   if (tags !== null) {

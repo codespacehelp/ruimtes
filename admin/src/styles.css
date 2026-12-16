@@ -2,8 +2,8 @@
   --bg: oklch(98% 0 0);
   --surface: oklch(100% 0 0);
   --surface-subtle: oklch(95.5% 0 0);
-  --canvas-bg: oklch(94% 0 0);
-  --canvas-grid: oklch(90% 0 0);
+  --canvas-bg: oklch(97.5% 0 0);
+  --canvas-grid: oklch(95% 0 0);
 
   --ink: oklch(14% 0 0);
   --ink-muted: oklch(48% 0 0);
@@ -32,8 +32,8 @@
   --bg: oklch(14% 0 0);
   --surface: oklch(18% 0 0);
   --surface-subtle: oklch(22% 0 0);
-  --canvas-bg: oklch(24% 0 0);
-  --canvas-grid: oklch(28% 0 0);
+  --canvas-bg: oklch(21% 0 0);
+  --canvas-grid: oklch(23.5% 0 0);
 
   --ink: oklch(96% 0 0);
   --ink-muted: oklch(72% 0 0);
@@ -629,7 +629,7 @@ button:disabled {
 
 /* Native Modal Dialog (Modern Web Guidance) */
 dialog.modal-dialog {
-  width: min(860px, calc(100vw - 32px));
+  width: min(920px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   padding: 0;
   margin: auto;
@@ -694,6 +694,7 @@ dialog::backdrop {
 }
 
 .dropzone {
+  position: relative;
   aspect-ratio: 1 / 1;
   border: 1px solid var(--border);
   background-color: var(--canvas-bg);
@@ -719,6 +720,34 @@ dialog::backdrop {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+}
+
+.dropzone-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  display: block;
+  border: 1px solid var(--border-strong);
+}
+
+.preview-compare-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preview-compare-btn:hover {
+  background: var(--surface-subtle);
 }
 
 .dropzone-empty {
@@ -755,6 +784,199 @@ dialog::backdrop {
   font-size: 12px;
   color: var(--ink-muted);
   text-align: center;
+}
+
+/* Focused Crop View inside Modal */
+.crop-view {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.crop-layout {
+  display: grid;
+  grid-template-columns: 1fr 270px;
+  gap: 20px;
+  align-items: stretch;
+}
+
+.crop-stage {
+  position: relative;
+  min-height: 380px;
+  aspect-ratio: 1 / 1;
+  max-height: 460px;
+  width: 100%;
+  border: 1px solid var(--border);
+  background-color: var(--canvas-bg);
+  background-image:
+    linear-gradient(45deg, var(--canvas-grid) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--canvas-grid) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--canvas-grid) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--canvas-grid) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px 32px;
+  overflow: hidden;
+}
+
+.crop-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  display: block;
+  border: 1px solid var(--border-strong);
+  touch-action: none;
+}
+
+.crop-canvas.is-pannable {
+  cursor: grab;
+}
+
+.crop-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.crop-stage-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.crop-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  padding: 14px;
+}
+
+.crop-enable-toggle {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.framing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.framing-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.crop-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 0.15s ease;
+}
+
+.crop-controls.is-disabled {
+  opacity: 0.45;
+}
+
+.crop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.crop-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.framing-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.crop-field input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.crop-field input[type="range"]:disabled {
+  cursor: not-allowed;
+}
+
+.framing-val {
+  font-size: 12px;
+  color: var(--ink);
+  min-width: 38px;
+  text-align: right;
+}
+
+.crop-divider {
+  border-top: 1px solid var(--border);
+  margin: 2px 0;
+}
+
+.segmented {
+  display: flex;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.segmented-btn {
+  flex: 1;
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segmented-btn:last-child {
+  border-right: none;
+}
+
+.segmented-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+
+.segmented-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .modal-fields-col {
@@ -934,6 +1156,15 @@ dialog::backdrop {
 
   .modal-grid {
     grid-template-columns: 1fr;
+  }
+
+  .crop-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .crop-stage {
+    min-height: 260px;
+    max-height: 340px;
   }
 
   .dropzone {

@@ -125,8 +125,8 @@ async function getItemById(
  * GET /api/items
  * Query params:
  *   q      - free-text search across name, filename, tags, colors
- *   tag    - one or more tags (comma-separated or repeated), AND-matched
- *   color  - one or more colors (comma-separated or repeated), AND-matched
+ *   tag    - one or more tags (comma-separated or repeated), OR-matched
+ *   color  - one or more colors (comma-separated or repeated), OR-matched
  *   width  - exact width in units
  *   height - exact height in units
  */
@@ -154,18 +154,20 @@ apiRoutes.get("/items", async (c) => {
     bindings.push(height);
   }
 
-  for (const tag of tags) {
+  if (tags.length > 0) {
+    const placeholders = tags.map(() => "?").join(", ");
     conditions.push(
-      "EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.tag = ?)",
+      `EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.tag IN (${placeholders}))`,
     );
-    bindings.push(tag);
+    bindings.push(...tags);
   }
 
-  for (const color of colors) {
+  if (colors.length > 0) {
+    const placeholders = colors.map(() => "?").join(", ");
     conditions.push(
-      "EXISTS (SELECT 1 FROM item_colors cl WHERE cl.item_id = i.id AND cl.color = ?)",
+      `EXISTS (SELECT 1 FROM item_colors cl WHERE cl.item_id = i.id AND cl.color IN (${placeholders}))`,
     );
-    bindings.push(color);
+    bindings.push(...colors);
   }
 
   if (q) {

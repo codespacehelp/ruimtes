@@ -4,6 +4,7 @@ import { useItems } from "../api/queries";
 import { fetchSetupDetail } from "../api/client";
 import type { Item } from "../types";
 import { QuadWarpCanvas } from "./QuadWarpCanvas";
+import { DEFAULT_PROJECTOR, projectBoxesForBeamer } from "./geometry";
 import {
   createMappingChannel,
   type LiveMappingState,
@@ -35,21 +36,19 @@ export function OutputView() {
   const [state, setState] = useState<LiveMappingState>({
     setupId: setupIdParam,
     setupName: "",
-    gridCols: 8,
-    gridRows: 5,
+    projector: DEFAULT_PROJECTOR,
     boxes: [],
     sceneId: sceneIdParam,
     sceneName: "",
     background: "#000000",
     placements: [],
     showTestPattern: false,
-    selectedBoxId: null,
+    selectedFaceKey: null,
   });
   const [connected, setConnected] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
 
-  // Initial load from D1 so the output window works even if opened directly
   useEffect(() => {
     if (!setupIdParam) return;
     let cancelled = false;
@@ -62,8 +61,7 @@ export function OutputView() {
           ...prev,
           setupId: setup.id,
           setupName: setup.name,
-          gridCols: setup.gridCols,
-          gridRows: setup.gridRows,
+          projector: setup.projector,
           boxes: setup.boxes,
           sceneId: activeScene?.id ?? null,
           sceneName: activeScene?.name ?? "",
@@ -72,14 +70,13 @@ export function OutputView() {
         }));
       })
       .catch(() => {
-        // Ignore if setup was deleted
+        // Ignore if setup does not exist
       });
     return () => {
       cancelled = true;
     };
   }, [setupIdParam, sceneIdParam]);
 
-  // Live sync via BroadcastChannel
   useEffect(() => {
     const channel = createMappingChannel();
     if (!channel) return;
@@ -101,7 +98,6 @@ export function OutputView() {
     };
   }, []);
 
-  // Fullscreen & auto-hide HUD
   useEffect(() => {
     let timer = window.setTimeout(() => setHudVisible(false), 3000);
     const onMove = () => {
@@ -134,6 +130,12 @@ export function OutputView() {
     };
   }, []);
 
+  const projectedFaces = useMemo(
+    () =>
+      projectBoxesForBeamer(state.boxes, state.projector, state.placements),
+    [state.boxes, state.projector, state.placements],
+  );
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
       void document.exitFullscreen();
@@ -150,13 +152,12 @@ export function OutputView() {
     >
       <div className="output-stage-wrap">
         <QuadWarpCanvas
-          boxes={state.boxes}
-          placements={state.placements}
+          faces={projectedFaces}
           itemsById={itemsById}
           background={state.background}
           showTestPattern={state.showTestPattern}
-          showEmptyBoxes={false}
-          selectedBoxId={state.showTestPattern ? state.selectedBoxId : null}
+          showEmptyFaces={false}
+          selectedFaceKey={state.showTestPattern ? state.selectedFaceKey : null}
           className="output-canvas"
         />
       </div>

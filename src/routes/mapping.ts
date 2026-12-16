@@ -1,17 +1,28 @@
 import { Hono } from "hono";
 import type {
   Bindings,
-  BoxDef,
+  Box3D,
+  BoxFace,
+  FacePlacement,
+  ProjectorConfig,
   QuadCorners,
   QuadPoint,
   SceneDTO,
-  ScenePlacement,
   SceneRow,
   SetupDTO,
   SetupRow,
+  Vec3,
 } from "../types";
 
 export const mappingRoutes = new Hono<{ Bindings: Bindings }>();
+
+const VALID_FACES = new Set<BoxFace>(["front", "back", "left", "right", "top"]);
+
+const DEFAULT_PROJECTOR: ProjectorConfig = {
+  position: { x: 0, y: 2.2, z: 6.2 },
+  target: { x: 0, y: 0.8, z: 0 },
+  fov: 38,
+};
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -21,7 +32,33 @@ function isFiniteNum(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
-function sanitizeQuad(raw: unknown): QuadCorners | null {
+function sanitizeVec3(raw: unknown, fallback: Vec3): Vec3 {
+  if (!raw || typeof raw !== "object") return { ...fallback };
+  const obj = raw as Record<string, unknown>;
+  return {
+    x: isFiniteNum(obj.x) ? clamp(obj.x, -50, 50) : fallback.x,
+    y: isFiniteNum(obj.y) ? clamp(obj.y, -10, 30) : fallback.y,
+    z: isFiniteNum(obj.z) ? clamp(obj.z, -50, 50) : fallback.z,
+  };
+}
+
+function sanitizeProjector(raw: unknown): ProjectorConfig {
+  if (!raw || typeof raw !== "object") {
+    return {
+      position: { ...DEFAULT_PROJECTOR.position },
+      target: { ...DEFAULT_PROJECTOR.target },
+      fov: DEFAULT_PROJECTOR.fov,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    position: sanitizeVec3(obj.position, DEFAULT_PROJECTOR.position),
+    target: sanitizeVec3(obj.target, DEFAULT_PROJECTOR.target),
+    fov: isFiniteNum(obj.fov) ? clamp(obj.fov, 10, 120) : DEFAULT_PROJECTOR.fov,
+  };
+}
+
+function sanitizeQuadOffset(raw: unknown): QuadCorners | null {
   if (!Array.isArray(raw) || raw.length !== 4) return null;
   const pts: QuadPoint[] = [];
   for (const p of raw) {
@@ -29,69 +66,76 @@ function sanitizeQuad(raw: unknown): QuadCorners | null {
     const x = (p as Record<string, unknown>).x;
     const y = (p as Record<string, unknown>).y;
     if (!isFiniteNum(x) || !isFiniteNum(y)) return null;
-    pts.push({ x: clamp(x, -0.5, 1.5), y: clamp(y, -0.5, 1.5) });
+    pts.push({ x: clamp(x, -0.5, 0.5), y: clamp(y, -0.5, 0.5) });
   }
   return pts as QuadCorners;
 }
 
-function sanitizeBoxes(raw: unknown): BoxDef[] {
+function sanitizeBoxes(raw: unknown): Box3D[] {
   if (!Array.isArray(raw)) return [];
-  const out: BoxDef[] = [];
+  const out: Box3D[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
     const obj = entry as Record<string, unknown>;
     const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : "";
     if (!id || seen.has(id)) continue;
-    const x = obj.x;
-    const y = obj.y;
-    if (!isFiniteNum(x) || !isFiniteNum(y)) continue;
-    const quad = sanitizeQuad(obj.quad);
-    if (!quad) continue;
+    if (!obj.position || typeof obj.position !== "object") continue;
+
+    const position = sanitizeVec3(obj.position, { x: 0, y: 0, z: 0 });
+    const rotY = isFiniteNum(obj.rotY) ? clamp(obj.rotY, -360, 360) : 0;
     seen.add(id);
-    const box: BoxDef = { id, x, y, quad };
+
+    const box: Box3D = { id, position, rotY };
     if (typeof obj.label === "string" && obj.label.trim()) {
       box.label = obj.label.trim().slice(0, 60);
     }
+
+    if (obj.faceWarps && typeof obj.faceWarps === "object") {
+      const warps: Partial<Record<BoxFace, QuadCorners>> = {};
+      for (const [k, v] of Object.entries(obj.faceWarps as Record<string, unknown>)) {
+        if (!VALID_FACES.has(k as BoxFace)) continue;
+        const quad = sanitizeQuadOffset(v);
+        if (quad) warps[k as BoxFace] = quad;
+      }
+      if (Object.keys(warps).length > 0) {
+        box.faceWarps = warps;
+      }
+    }
+
     out.push(box);
   }
   return out;
 }
 
-function sanitizePlacements(raw: unknown): ScenePlacement[] {
+function sanitizePlacements(raw: unknown): FacePlacement[] {
   if (!Array.isArray(raw)) return [];
-  const out: ScenePlacement[] = [];
+  const out: FacePlacement[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
     const obj = entry as Record<string, unknown>;
     const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : "";
-    if (!id || seen.has(id)) continue;
+    const boxId =
+      typeof obj.boxId === "string" && obj.boxId.trim() ? obj.boxId.trim() : "";
+    const face = obj.face as BoxFace;
     const itemId = obj.itemId;
-    const x = obj.x;
-    const y = obj.y;
-    const spanW = obj.spanW;
-    const spanH = obj.spanH;
     if (
+      !id ||
+      seen.has(id) ||
+      !boxId ||
+      !VALID_FACES.has(face) ||
       !isFiniteNum(itemId) ||
-      itemId <= 0 ||
-      !isFiniteNum(x) ||
-      !isFiniteNum(y) ||
-      !isFiniteNum(spanW) ||
-      spanW <= 0 ||
-      !isFiniteNum(spanH) ||
-      spanH <= 0
+      itemId <= 0
     ) {
       continue;
     }
     seen.add(id);
-    const placement: ScenePlacement = {
+    const placement: FacePlacement = {
       id,
+      boxId,
+      face,
       itemId: Math.floor(itemId),
-      x,
-      y,
-      spanW,
-      spanH,
     };
     if (isFiniteNum(obj.opacity)) {
       placement.opacity = clamp(obj.opacity, 0, 1);
@@ -103,15 +147,44 @@ function sanitizePlacements(raw: unknown): ScenePlacement[] {
   return out;
 }
 
-function parseBoxesJson(raw: string): BoxDef[] {
+function parseSetupPayload(raw: string): {
+  projector: ProjectorConfig;
+  boxes: Box3D[];
+} {
   try {
-    return sanitizeBoxes(JSON.parse(raw));
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        projector: sanitizeProjector(obj.projector),
+        boxes: sanitizeBoxes(obj.boxes),
+      };
+    }
+    // Legacy v1 array -> empty 3D setup with default projector
+    return {
+      projector: sanitizeProjector(null),
+      boxes: [],
+    };
   } catch {
-    return [];
+    return {
+      projector: sanitizeProjector(null),
+      boxes: [],
+    };
   }
 }
 
-function parsePlacementsJson(raw: string): ScenePlacement[] {
+function serializeSetupPayload(
+  projector: ProjectorConfig,
+  boxes: Box3D[],
+): string {
+  return JSON.stringify({
+    version: 2,
+    projector,
+    boxes,
+  });
+}
+
+function parsePlacementsJson(raw: string): FacePlacement[] {
   try {
     return sanitizePlacements(JSON.parse(raw));
   } catch {
@@ -120,12 +193,12 @@ function parsePlacementsJson(raw: string): ScenePlacement[] {
 }
 
 function toSetupDTO(row: SetupRow, sceneCount?: number): SetupDTO {
+  const { projector, boxes } = parseSetupPayload(row.boxes_json);
   return {
     id: row.id,
     name: row.name,
-    gridCols: row.grid_cols,
-    gridRows: row.grid_rows,
-    boxes: parseBoxesJson(row.boxes_json),
+    projector,
+    boxes,
     ...(sceneCount !== undefined ? { sceneCount } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -158,7 +231,9 @@ mappingRoutes.get("/setups", async (c) => {
      ORDER BY s.updated_at DESC, s.id DESC`,
   ).all<SetupRow & { scene_count: number }>();
 
-  const setups = rows.results.map((r) => toSetupDTO(r, Number(r.scene_count ?? 0)));
+  const setups = rows.results.map((r) =>
+    toSetupDTO(r, Number(r.scene_count ?? 0)),
+  );
   return c.json({ setups });
 });
 
@@ -168,25 +243,19 @@ mappingRoutes.post("/setups", async (c) => {
   const name =
     typeof body.name === "string" && body.name.trim()
       ? body.name.trim().slice(0, 120)
-      : "Nieuwe opstelling";
-  const gridCols = isFiniteNum(body.gridCols)
-    ? Math.round(clamp(body.gridCols, 1, 24))
-    : 8;
-  const gridRows = isFiniteNum(body.gridRows)
-    ? Math.round(clamp(body.gridRows, 1, 16))
-    : 5;
+      : "Nieuwe 3D-opstelling";
+  const projector = sanitizeProjector(body.projector);
   const boxes = sanitizeBoxes(body.boxes);
 
   const inserted = await c.env.DB.prepare(
     `INSERT INTO setups (name, grid_cols, grid_rows, boxes_json)
      VALUES (?, ?, ?, ?)`,
   )
-    .bind(name, gridCols, gridRows, JSON.stringify(boxes))
+    .bind(name, 8, 5, serializeSetupPayload(projector, boxes))
     .run();
 
   const setupId = Number(inserted.meta.last_row_id);
 
-  // Create a default initial scene for the new setup
   await c.env.DB.prepare(
     `INSERT INTO scenes (setup_id, name, background, placements_json)
      VALUES (?, ?, ?, ?)`,
@@ -248,28 +317,25 @@ mappingRoutes.put("/setups/:id", async (c) => {
     .first<SetupRow>();
   if (!existing) return c.json({ error: "Opstelling niet gevonden" }, 404);
 
+  const currentPayload = parseSetupPayload(existing.boxes_json);
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const name =
     typeof body.name === "string" && body.name.trim()
       ? body.name.trim().slice(0, 120)
       : existing.name;
-  const gridCols = isFiniteNum(body.gridCols)
-    ? Math.round(clamp(body.gridCols, 1, 24))
-    : existing.grid_cols;
-  const gridRows = isFiniteNum(body.gridRows)
-    ? Math.round(clamp(body.gridRows, 1, 16))
-    : existing.grid_rows;
-  const boxesJson =
-    body.boxes !== undefined
-      ? JSON.stringify(sanitizeBoxes(body.boxes))
-      : existing.boxes_json;
+  const projector =
+    body.projector !== undefined
+      ? sanitizeProjector(body.projector)
+      : currentPayload.projector;
+  const boxes =
+    body.boxes !== undefined ? sanitizeBoxes(body.boxes) : currentPayload.boxes;
 
   await c.env.DB.prepare(
     `UPDATE setups
-     SET name = ?, grid_cols = ?, grid_rows = ?, boxes_json = ?, updated_at = datetime('now')
+     SET name = ?, boxes_json = ?, updated_at = datetime('now')
      WHERE id = ?`,
   )
-    .bind(name, gridCols, gridRows, boxesJson, id)
+    .bind(name, serializeSetupPayload(projector, boxes), id)
     .run();
 
   const updated = await c.env.DB.prepare("SELECT * FROM setups WHERE id = ?")

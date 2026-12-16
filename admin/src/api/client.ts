@@ -1,11 +1,12 @@
 import type {
-  BoxDef,
+  Box3D,
+  FacePlacement,
   FacetsResponse,
   FramingSettings,
   Item,
   ItemFilters,
+  ProjectorConfig,
   Scene,
-  ScenePlacement,
   Setup,
 } from "../types";
 
@@ -164,9 +165,8 @@ export async function fetchSetupDetail(
 
 export async function createSetup(payload: {
   name: string;
-  gridCols: number;
-  gridRows: number;
-  boxes: BoxDef[];
+  projector: ProjectorConfig;
+  boxes: Box3D[];
 }): Promise<{ setup: Setup; scenes: Scene[] }> {
   const res = await fetch("/api/setups", {
     method: "POST",
@@ -179,9 +179,8 @@ export async function createSetup(payload: {
 export async function updateSetup(payload: {
   id: number;
   name?: string;
-  gridCols?: number;
-  gridRows?: number;
-  boxes?: BoxDef[];
+  projector?: ProjectorConfig;
+  boxes?: Box3D[];
 }): Promise<{ setup: Setup }> {
   const { id, ...body } = payload;
   const res = await fetch(`/api/setups/${id}`, {
@@ -203,7 +202,7 @@ export async function createScene(payload: {
   setupId: number;
   name: string;
   background?: string;
-  placements?: ScenePlacement[];
+  placements?: FacePlacement[];
 }): Promise<{ scene: Scene }> {
   const { setupId, ...body } = payload;
   const res = await fetch(`/api/setups/${setupId}/scenes`, {
@@ -218,7 +217,7 @@ export async function updateScene(payload: {
   id: number;
   name?: string;
   background?: string;
-  placements?: ScenePlacement[];
+  placements?: FacePlacement[];
 }): Promise<{ scene: Scene }> {
   const { id, ...body } = payload;
   const res = await fetch(`/api/scenes/${id}`, {

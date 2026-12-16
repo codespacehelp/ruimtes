@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Box,
   Check,
+  Compass,
   Copy,
   Crosshair,
   ExternalLink,
@@ -11,8 +12,9 @@ import {
   Grid,
   Image as ImageIcon,
   Layers,
-  Move,
+  MapPin,
   Plus,
+  Projector,
   RotateCcw,
   Save,
   Search,
@@ -30,27 +32,27 @@ import {
 } from "../api/client";
 import { useFacets, useItems } from "../api/queries";
 import type {
-  BoxDef,
+  Box3D,
+  BoxFace,
+  FacePlacement,
   Item,
+  ProjectorConfig,
   QuadCorners,
   Scene,
-  ScenePlacement,
   Setup,
 } from "../types";
 import { QuadWarpCanvas } from "./QuadWarpCanvas";
+import { Theater3DCanvas, type CameraPreset } from "./Theater3DCanvas";
 import {
-  computeStageLayout,
-  createBoxAt,
-  createDefaultQuad,
-  generateCheckerboardBoxes,
-  generateFullWallBoxes,
-  generatePyramidBoxes,
+  createZeroWarp,
+  DEFAULT_PROJECTOR,
+  FACE_LABELS,
+  faceKey,
+  generateSpatialStarterBoxes,
   makeId,
-  normalizedToUnit,
+  parseFaceKey,
   pointInQuad,
-  resolveBoxSlice,
-  translateQuadByUnits,
-  unitToNormalized,
+  projectBoxesForBeamer,
 } from "./geometry";
 import {
   createMappingChannel,
@@ -59,7 +61,7 @@ import {
 } from "./sync";
 
 type WorkspaceMode = "setup" | "calibrate" | "scene";
-type SetupTool = "paint" | "move";
+type StageView = "orbit" | "top" | "beamer";
 
 const EMPTY_FILTERS = {
   q: "",
@@ -71,21 +73,18 @@ const EMPTY_FILTERS = {
 
 const CORNER_LABELS = ["TL", "TR", "BR", "BL"] as const;
 
-interface DragState {
-  kind: "box" | "corner" | "quad";
+interface CornerDragState {
   boxId: string;
-  cornerIndex?: number;
+  face: BoxFace;
+  cornerIndex: number;
   startNx: number;
   startNy: number;
-  origX: number;
-  origY: number;
-  origQuad: QuadCorners;
+  origWarp: QuadCorners;
 }
 
 export function MappingWorkspace() {
   const qc = useQueryClient();
 
-  // Library items (for scene placement & rendering)
   const allItemsQuery = useItems(EMPTY_FILTERS);
   const facetsQuery = useFacets();
   const allItems = allItemsQuery.data?.items ?? [];
@@ -95,7 +94,6 @@ export function MappingWorkspace() {
     return map;
   }, [allItems]);
 
-  // Setups list
   const setupsQuery = useQuery({
     queryKey: ["mapping-setups"],
     queryFn: fetchSetups,
@@ -105,7 +103,6 @@ export function MappingWorkspace() {
   const [activeSetupId, setActiveSetupId] = useState<number | null>(null);
   const [activeSceneId, setActiveSceneId] = useState<number | null>(null);
 
-  // Auto-select first setup when list loads
   useEffect(() => {
     if (activeSetupId === null && setups.length > 0) {
       setActiveSetupId(setups[0].id);
@@ -121,7 +118,6 @@ export function MappingWorkspace() {
     }
   }, [setups, activeSetupId]);
 
-  // Active setup detail + scenes
   const detailQuery = useQuery({
     queryKey: ["mapping-setup-detail", activeSetupId],
     queryFn: () => fetchSetupDetail(activeSetupId!),
@@ -131,29 +127,25 @@ export function MappingWorkspace() {
   const serverSetup: Setup | null = detailQuery.data?.setup ?? null;
   const serverScenes: Scene[] = detailQuery.data?.scenes ?? [];
 
-  // Local editable working copy of setup & active scene
+  // Working state for active setup & scene
   const [setupName, setSetupName] = useState("");
-  const [gridCols, setGridCols] = useState(8);
-  const [gridRows, setGridRows] = useState(5);
-  const [boxes, setBoxes] = useState<BoxDef[]>([]);
+  const [projector, setProjector] = useState<ProjectorConfig>(DEFAULT_PROJECTOR);
+  const [boxes, setBoxes] = useState<Box3D[]>([]);
   const [setupDirty, setSetupDirty] = useState(false);
 
   const [sceneName, setSceneName] = useState("");
   const [sceneBg, setSceneBg] = useState("#000000");
-  const [placements, setPlacements] = useState<ScenePlacement[]>([]);
+  const [placements, setPlacements] = useState<FacePlacement[]>([]);
   const [sceneDirty, setSceneDirty] = useState(false);
 
-  // Sync from server when setup changes
   useEffect(() => {
     if (!serverSetup) return;
     setSetupName(serverSetup.name);
-    setGridCols(serverSetup.gridCols);
-    setGridRows(serverSetup.gridRows);
-    setBoxes(serverSetup.boxes);
+    setProjector(serverSetup.projector ?? DEFAULT_PROJECTOR);
+    setBoxes(serverSetup.boxes ?? []);
     setSetupDirty(false);
   }, [serverSetup?.id, serverSetup?.updatedAt]);
 
-  // Auto-select scene when setup detail loads
   useEffect(() => {
     if (serverScenes.length === 0) {
       setActiveSceneId(null);
@@ -182,29 +174,31 @@ export function MappingWorkspace() {
     }
     setSceneName(activeServerScene.name);
     setSceneBg(activeServerScene.background);
-    setPlacements(activeServerScene.placements);
+    setPlacements(activeServerScene.placements ?? []);
     setSceneDirty(false);
   }, [activeServerScene?.id, activeServerScene?.updatedAt]);
 
-  // UI workspace state
+  // Workspace UI state
   const [mode, setMode] = useState<WorkspaceMode>("setup");
-  const [setupTool, setSetupTool] = useState<SetupTool>("paint");
-  const [snapToGrid, setSnapToGrid] = useState(true);
+  const [stageView, setStageView] = useState<StageView>("orbit");
+  const [placeOnFloor, setPlaceOnFloor] = useState(false);
+  const [snapFloor, setSnapFloor] = useState(false);
   const [showTestPattern, setShowTestPattern] = useState(false);
+
   const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
+  const [selectedFaceKey, setSelectedFaceKey] = useState<string | null>(null);
   const [selectedCornerIdx, setSelectedCornerIdx] = useState<number | null>(
-    null,
-  );
-  const [selectedPlacementId, setSelectedPlacementId] = useState<string | null>(
     null,
   );
   const [activeBrushItemId, setActiveBrushItemId] = useState<number | null>(
     null,
   );
-  const [hoverBoxId, setHoverBoxId] = useState<string | null>(null);
-  const [draggingItemId, setDraggingItemId] = useState<number | null>(null);
+  const [hoverFace, setHoverFace] = useState<{
+    boxId: string;
+    face: BoxFace;
+  } | null>(null);
 
-  // Library sidebar filters (in Scene mode)
+  // Library sidebar filter (Scene mode)
   const [libSearch, setLibSearch] = useState("");
   const [libSizeFilter, setLibSizeFilter] = useState<string>("all");
 
@@ -212,8 +206,7 @@ export function MappingWorkspace() {
     const q = libSearch.trim().toLowerCase();
     return allItems.filter((it) => {
       if (libSizeFilter !== "all") {
-        const key = `${it.width}x${it.height}`;
-        if (key !== libSizeFilter) return false;
+        if (`${it.width}x${it.height}` !== libSizeFilter) return false;
       }
       if (!q) return true;
       return (
@@ -225,20 +218,33 @@ export function MappingWorkspace() {
     });
   }, [allItems, libSearch, libSizeFilter]);
 
-  const sizeOptions = useMemo(() => {
-    const sizes = facetsQuery.data?.sizes ?? [];
-    return sizes.map((s) => ({
-      key: `${s.width}x${s.height}`,
-      label: `${s.width}×${s.height}`,
-      count: s.count,
-    }));
-  }, [facetsQuery.data?.sizes]);
+  const sizeOptions = useMemo(
+    () =>
+      (facetsQuery.data?.sizes ?? []).map((s) => ({
+        key: `${s.width}x${s.height}`,
+        label: `${s.width}×${s.height}`,
+      })),
+    [facetsQuery.data?.sizes],
+  );
 
-  // Stage pointer drag state
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const [drag, setDrag] = useState<DragState | null>(null);
+  // Projected faces for Beamer-view & Calibration
+  const projectedFaces = useMemo(
+    () => projectBoxesForBeamer(boxes, projector, placements),
+    [boxes, projector, placements],
+  );
 
-  // Live BroadcastChannel sync with Beamer Output window
+  // Switch stage view automatically when switching modes
+  const handleModeChange = (nextMode: WorkspaceMode) => {
+    setMode(nextMode);
+    setPlaceOnFloor(false);
+    if (nextMode === "calibrate") {
+      setStageView("beamer");
+    } else if (stageView === "beamer") {
+      setStageView("orbit");
+    }
+  };
+
+  // Live BroadcastChannel sync
   const channelRef = useRef<BroadcastChannel | null>(null);
   const [outputConnected, setOutputConnected] = useState(false);
 
@@ -246,21 +252,19 @@ export function MappingWorkspace() {
     () => ({
       setupId: activeSetupId,
       setupName,
-      gridCols,
-      gridRows,
+      projector,
       boxes,
       sceneId: activeSceneId,
       sceneName,
       background: sceneBg,
       placements,
       showTestPattern,
-      selectedBoxId: mode === "calibrate" ? selectedBoxId : null,
+      selectedFaceKey: mode === "calibrate" ? selectedFaceKey : null,
     }),
     [
       activeSetupId,
       setupName,
-      gridCols,
-      gridRows,
+      projector,
       boxes,
       activeSceneId,
       sceneName,
@@ -268,7 +272,7 @@ export function MappingWorkspace() {
       placements,
       showTestPattern,
       mode,
-      selectedBoxId,
+      selectedFaceKey,
     ],
   );
 
@@ -371,8 +375,7 @@ export function MappingWorkspace() {
         saveSetupMut.mutateAsync({
           id: activeSetupId,
           name: setupName,
-          gridCols,
-          gridRows,
+          projector,
           boxes,
         }),
       );
@@ -392,8 +395,7 @@ export function MappingWorkspace() {
     activeSetupId,
     setupDirty,
     setupName,
-    gridCols,
-    gridRows,
+    projector,
     boxes,
     activeSceneId,
     sceneDirty,
@@ -404,7 +406,61 @@ export function MappingWorkspace() {
     saveSceneMut,
   ]);
 
-  // Keyboard shortcuts (Cmd+S, Delete/Backspace, Arrow nudge in Calibrate mode)
+  // Beamer-view corner warp dragging
+  const beamerStageRef = useRef<HTMLDivElement | null>(null);
+  const [cornerDrag, setCornerDrag] = useState<CornerDragState | null>(null);
+
+  const getBeamerNormalized = (clientX: number, clientY: number) => {
+    const el = beamerStageRef.current;
+    if (!el) return { nx: 0, ny: 0 };
+    const rect = el.getBoundingClientRect();
+    return {
+      nx: (clientX - rect.left) / Math.max(1, rect.width),
+      ny: (clientY - rect.top) / Math.max(1, rect.height),
+    };
+  };
+
+  useEffect(() => {
+    if (!cornerDrag) return;
+    const onMove = (e: PointerEvent) => {
+      const { nx, ny } = getBeamerNormalized(e.clientX, e.clientY);
+      const dx = nx - cornerDrag.startNx;
+      const dy = ny - cornerDrag.startNy;
+
+      setBoxes((prev) =>
+        prev.map((b) => {
+          if (b.id !== cornerDrag.boxId) return b;
+          const nextWarp: QuadCorners = [
+            { ...cornerDrag.origWarp[0] },
+            { ...cornerDrag.origWarp[1] },
+            { ...cornerDrag.origWarp[2] },
+            { ...cornerDrag.origWarp[3] },
+          ];
+          nextWarp[cornerDrag.cornerIndex] = {
+            x: cornerDrag.origWarp[cornerDrag.cornerIndex].x + dx,
+            y: cornerDrag.origWarp[cornerDrag.cornerIndex].y + dy,
+          };
+          return {
+            ...b,
+            faceWarps: {
+              ...(b.faceWarps ?? {}),
+              [cornerDrag.face]: nextWarp,
+            },
+          };
+        }),
+      );
+      setSetupDirty(true);
+    };
+    const onUp = () => setCornerDrag(null);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [cornerDrag]);
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -425,7 +481,7 @@ export function MappingWorkspace() {
 
       if (e.key === "Escape") {
         setActiveBrushItemId(null);
-        setSelectedPlacementId(null);
+        setPlaceOnFloor(false);
         setSelectedCornerIdx(null);
         return;
       }
@@ -434,53 +490,60 @@ export function MappingWorkspace() {
         if (mode === "setup" && selectedBoxId) {
           e.preventDefault();
           setBoxes((prev) => prev.filter((b) => b.id !== selectedBoxId));
+          setPlacements((prev) =>
+            prev.filter((p) => p.boxId !== selectedBoxId),
+          );
           setSelectedBoxId(null);
           setSetupDirty(true);
-        } else if (mode === "scene" && selectedPlacementId) {
-          e.preventDefault();
-          setPlacements((prev) =>
-            prev.filter((p) => p.id !== selectedPlacementId),
-          );
-          setSelectedPlacementId(null);
           setSceneDirty(true);
+        } else if (mode === "scene" && selectedFaceKey) {
+          const parsed = parseFaceKey(selectedFaceKey);
+          if (parsed) {
+            e.preventDefault();
+            setPlacements((prev) =>
+              prev.filter(
+                (p) => !(p.boxId === parsed.boxId && p.face === parsed.face),
+              ),
+            );
+            setSceneDirty(true);
+          }
         }
         return;
       }
 
       if (
         mode === "calibrate" &&
-        selectedBoxId &&
+        selectedFaceKey &&
+        selectedCornerIdx !== null &&
         ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
       ) {
+        const parsed = parseFaceKey(selectedFaceKey);
+        if (!parsed) return;
         e.preventDefault();
         const step = e.shiftKey ? 0.005 : 0.001;
         const dx =
           e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
         const dy =
           e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+
         setBoxes((prev) =>
           prev.map((b) => {
-            if (b.id !== selectedBoxId) return b;
-            const nextQuad: QuadCorners = [
-              { ...b.quad[0] },
-              { ...b.quad[1] },
-              { ...b.quad[2] },
-              { ...b.quad[3] },
+            if (b.id !== parsed.boxId) return b;
+            const cur = b.faceWarps?.[parsed.face] ?? createZeroWarp();
+            const nextWarp: QuadCorners = [
+              { ...cur[0] },
+              { ...cur[1] },
+              { ...cur[2] },
+              { ...cur[3] },
             ];
-            if (selectedCornerIdx !== null) {
-              nextQuad[selectedCornerIdx] = {
-                x: nextQuad[selectedCornerIdx].x + dx,
-                y: nextQuad[selectedCornerIdx].y + dy,
-              };
-            } else {
-              for (let i = 0; i < 4; i++) {
-                nextQuad[i] = {
-                  x: nextQuad[i].x + dx,
-                  y: nextQuad[i].y + dy,
-                };
-              }
-            }
-            return { ...b, quad: nextQuad };
+            nextWarp[selectedCornerIdx] = {
+              x: nextWarp[selectedCornerIdx].x + dx,
+              y: nextWarp[selectedCornerIdx].y + dy,
+            };
+            return {
+              ...b,
+              faceWarps: { ...(b.faceWarps ?? {}), [parsed.face]: nextWarp },
+            };
           }),
         );
         setSetupDirty(true);
@@ -489,297 +552,85 @@ export function MappingWorkspace() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSaveAll, mode, selectedBoxId, selectedCornerIdx, selectedPlacementId]);
+  }, [handleSaveAll, mode, selectedBoxId, selectedFaceKey, selectedCornerIdx]);
 
-  // Stage pointer coordinate helper
-  const getNormalizedCoords = (clientX: number, clientY: number) => {
-    const el = stageRef.current;
-    if (!el) return { nx: 0, ny: 0 };
-    const rect = el.getBoundingClientRect();
-    return {
-      nx: (clientX - rect.left) / Math.max(1, rect.width),
-      ny: (clientY - rect.top) / Math.max(1, rect.height),
+  // 3D Box actions
+  const addBoxAt = (x: number, y: number, z: number, rotY = 0) => {
+    const created: Box3D = {
+      id: makeId("box"),
+      label: String(boxes.length + 1),
+      position: { x, y, z },
+      rotY,
     };
+    setBoxes((prev) => [...prev, created]);
+    setSelectedBoxId(created.id);
+    setSetupDirty(true);
   };
 
-  // Drag move & up listeners
-  useEffect(() => {
-    if (!drag) return;
-
-    const onMove = (e: PointerEvent) => {
-      const { nx, ny } = getNormalizedCoords(e.clientX, e.clientY);
-      const dnx = nx - drag.startNx;
-      const dny = ny - drag.startNy;
-
-      if (drag.kind === "corner" && drag.cornerIndex !== undefined) {
-        setBoxes((prev) =>
-          prev.map((b) => {
-            if (b.id !== drag.boxId) return b;
-            const nextQuad: QuadCorners = [
-              { ...drag.origQuad[0] },
-              { ...drag.origQuad[1] },
-              { ...drag.origQuad[2] },
-              { ...drag.origQuad[3] },
-            ];
-            nextQuad[drag.cornerIndex!] = {
-              x: drag.origQuad[drag.cornerIndex!].x + dnx,
-              y: drag.origQuad[drag.cornerIndex!].y + dny,
-            };
-            return { ...b, quad: nextQuad };
-          }),
-        );
-        setSetupDirty(true);
-      } else if (drag.kind === "quad") {
-        setBoxes((prev) =>
-          prev.map((b) => {
-            if (b.id !== drag.boxId) return b;
-            const nextQuad: QuadCorners = [
-              { x: drag.origQuad[0].x + dnx, y: drag.origQuad[0].y + dny },
-              { x: drag.origQuad[1].x + dnx, y: drag.origQuad[1].y + dny },
-              { x: drag.origQuad[2].x + dnx, y: drag.origQuad[2].y + dny },
-              { x: drag.origQuad[3].x + dnx, y: drag.origQuad[3].y + dny },
-            ];
-            return { ...b, quad: nextQuad };
-          }),
-        );
-        setSetupDirty(true);
-      } else if (drag.kind === "box") {
-        const layout = computeStageLayout(gridCols, gridRows);
-        let newX = drag.origX + dnx / layout.cellW;
-        let newY = drag.origY + dny / layout.cellH;
-        if (snapToGrid) {
-          newX = Math.round(newX);
-          newY = Math.round(newY);
-        } else {
-          newX = Math.round(newX * 20) / 20;
-          newY = Math.round(newY * 20) / 20;
-        }
-        const dxU = newX - drag.origX;
-        const dyU = newY - drag.origY;
-        const nextQuad = translateQuadByUnits(
-          drag.origQuad,
-          dxU,
-          dyU,
-          gridCols,
-          gridRows,
-        );
-        setBoxes((prev) =>
-          prev.map((b) =>
-            b.id === drag.boxId ? { ...b, x: newX, y: newY, quad: nextQuad } : b,
-          ),
-        );
-        setSetupDirty(true);
-      }
-    };
-
-    const onUp = () => setDrag(null);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, [drag, gridCols, gridRows, snapToGrid]);
-
-  // Helpers for setup presets & grid resize
-  const handleGridResize = (nextCols: number, nextRows: number) => {
-    const c = Math.max(1, Math.min(24, Math.round(nextCols)));
-    const r = Math.max(1, Math.min(16, Math.round(nextRows)));
-    setGridCols(c);
-    setGridRows(r);
+  const updateBox = (boxId: string, patch: Partial<Box3D>) => {
     setBoxes((prev) =>
-      prev.map((b) => ({
-        ...b,
-        quad: createDefaultQuad(b.x, b.y, c, r),
-      })),
+      prev.map((b) => (b.id === boxId ? { ...b, ...patch } : b)),
     );
     setSetupDirty(true);
   };
 
-  const applyPreset = (kind: "checkerboard" | "wall" | "pyramid" | "clear") => {
-    let next: BoxDef[] = [];
-    if (kind === "checkerboard") next = generateCheckerboardBoxes(gridCols, gridRows);
-    else if (kind === "wall") next = generateFullWallBoxes(gridCols, gridRows);
-    else if (kind === "pyramid") next = generatePyramidBoxes(gridCols, gridRows);
-    setBoxes(next);
-    setSelectedBoxId(null);
-    setSetupDirty(true);
-  };
-
-  const resetAllWarps = () => {
-    setBoxes((prev) =>
-      prev.map((b) => ({
-        ...b,
-        quad: createDefaultQuad(b.x, b.y, gridCols, gridRows),
-      })),
-    );
-    setSetupDirty(true);
-  };
-
-  const resetSelectedWarp = () => {
-    if (!selectedBoxId) return;
+  const moveBoxXZ = useCallback((boxId: string, x: number, z: number) => {
     setBoxes((prev) =>
       prev.map((b) =>
-        b.id === selectedBoxId
-          ? { ...b, quad: createDefaultQuad(b.x, b.y, gridCols, gridRows) }
-          : b,
+        b.id === boxId ? { ...b, position: { ...b.position, x, z } } : b,
       ),
     );
     setSetupDirty(true);
-  };
+  }, []);
 
-  // Place an image on a box
-  const placeItemAtBox = (item: Item, box: BoxDef) => {
-    const newPlacement: ScenePlacement = {
-      id: makeId("pl"),
-      itemId: item.id,
-      x: box.x,
-      y: box.y,
-      spanW: Math.max(1, item.width),
-      spanH: Math.max(1, item.height),
-      opacity: 1,
-    };
-    setPlacements((prev) => {
-      // Remove any existing placement with the exact same footprint to keep list tidy
-      const filtered = prev.filter(
-        (p) =>
-          !(
-            Math.abs(p.x - newPlacement.x) < 0.01 &&
-            Math.abs(p.y - newPlacement.y) < 0.01 &&
-            p.spanW === newPlacement.spanW &&
-            p.spanH === newPlacement.spanH
-          ),
-      );
-      return [...filtered, newPlacement];
-    });
-    setSelectedPlacementId(newPlacement.id);
-    setSceneDirty(true);
-  };
+  const assignItemToFace = useCallback(
+    (boxId: string, face: BoxFace, itemId: number) => {
+      setPlacements((prev) => {
+        const filtered = prev.filter(
+          (p) => !(p.boxId === boxId && p.face === face),
+        );
+        return [
+          ...filtered,
+          { id: makeId("pl"), boxId, face, itemId, opacity: 1 },
+        ];
+      });
+      setSelectedFaceKey(faceKey(boxId, face));
+      setSceneDirty(true);
+    },
+    [],
+  );
 
-  // Stage click handler (Setup paint mode, Calibrate select, Scene place/select)
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleFaceClick = useCallback(
+    (boxId: string, face: BoxFace) => {
+      if (activeBrushItemId !== null) {
+        assignItemToFace(boxId, face, activeBrushItemId);
+      } else {
+        setSelectedFaceKey(faceKey(boxId, face));
+      }
+    },
+    [activeBrushItemId, assignItemToFace],
+  );
+
+  const handleBeamerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    const { nx, ny } = getNormalizedCoords(e.clientX, e.clientY);
+    const { nx, ny } = getBeamerNormalized(e.clientX, e.clientY);
+    const hit = [...projectedFaces]
+      .reverse()
+      .find((f) => pointInQuad(nx, ny, f.quad));
 
-    if (mode === "setup") {
-      // Check if clicking on an existing box first
-      const hitBox = [...boxes]
-        .reverse()
-        .find((b) => pointInQuad(nx, ny, b.quad));
-
-      if (setupTool === "move") {
-        if (hitBox) {
-          setSelectedBoxId(hitBox.id);
-          setDrag({
-            kind: "box",
-            boxId: hitBox.id,
-            startNx: nx,
-            startNy: ny,
-            origX: hitBox.x,
-            origY: hitBox.y,
-            origQuad: hitBox.quad,
-          });
-        } else {
-          setSelectedBoxId(null);
-        }
-        return;
-      }
-
-      // Paint mode (Minecraft style): toggle 1x1 box on grid cell
-      const u = normalizedToUnit(nx, ny, gridCols, gridRows);
-      const gx = Math.floor(u.x);
-      const gy = Math.floor(u.y);
-      if (gx < 0 || gy < 0 || gx >= gridCols || gy >= gridRows) return;
-
-      const existing = boxes.find(
-        (b) => Math.abs(b.x - gx) < 0.25 && Math.abs(b.y - gy) < 0.25,
-      );
-      if (existing) {
-        setBoxes((prev) => prev.filter((b) => b.id !== existing.id));
-        if (selectedBoxId === existing.id) setSelectedBoxId(null);
-      } else {
-        const nextNum = String(boxes.length + 1);
-        const created = createBoxAt(gx, gy, gridCols, gridRows, nextNum);
-        setBoxes((prev) => [...prev, created]);
-        setSelectedBoxId(created.id);
-      }
-      setSetupDirty(true);
-      return;
-    }
-
-    if (mode === "calibrate") {
-      const hitBox = [...boxes]
-        .reverse()
-        .find((b) => pointInQuad(nx, ny, b.quad));
-      if (hitBox) {
-        setSelectedBoxId(hitBox.id);
-        setSelectedCornerIdx(null);
-        setDrag({
-          kind: "quad",
-          boxId: hitBox.id,
-          startNx: nx,
-          startNy: ny,
-          origX: hitBox.x,
-          origY: hitBox.y,
-          origQuad: hitBox.quad,
-        });
-      } else {
-        setSelectedBoxId(null);
-        setSelectedCornerIdx(null);
-      }
+    if (!hit) {
+      setSelectedFaceKey(null);
+      setSelectedCornerIdx(null);
       return;
     }
 
     if (mode === "scene") {
-      const hitBox = [...boxes]
-        .reverse()
-        .find((b) => pointInQuad(nx, ny, b.quad));
-      if (!hitBox) {
-        setSelectedPlacementId(null);
-        return;
-      }
-      if (activeBrushItemId !== null) {
-        const item = itemsById.get(activeBrushItemId);
-        if (item) placeItemAtBox(item, hitBox);
-        return;
-      }
-      const slice = resolveBoxSlice(hitBox, placements);
-      setSelectedPlacementId(slice ? slice.placement.id : null);
+      handleFaceClick(hit.boxId, hit.face);
+    } else {
+      setSelectedFaceKey(hit.key);
+      setSelectedBoxId(hit.boxId);
+      setSelectedCornerIdx(null);
     }
-  };
-
-  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (mode !== "scene") {
-      if (hoverBoxId) setHoverBoxId(null);
-      return;
-    }
-    const { nx, ny } = getNormalizedCoords(e.clientX, e.clientY);
-    const hit = [...boxes].reverse().find((b) => pointInQuad(nx, ny, b.quad));
-    setHoverBoxId(hit ? hit.id : null);
-  };
-
-  const handleStageDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (mode !== "scene") return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-    const { nx, ny } = getNormalizedCoords(e.clientX, e.clientY);
-    const hit = [...boxes].reverse().find((b) => pointInQuad(nx, ny, b.quad));
-    setHoverBoxId(hit ? hit.id : null);
-  };
-
-  const handleStageDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    if (mode !== "scene") return;
-    e.preventDefault();
-    const rawId = e.dataTransfer.getData("text/ruimtes-item-id");
-    const itemId = Number(rawId) || draggingItemId;
-    setDraggingItemId(null);
-    setHoverBoxId(null);
-    if (!itemId) return;
-    const item = itemsById.get(itemId);
-    if (!item) return;
-    const { nx, ny } = getNormalizedCoords(e.clientX, e.clientY);
-    const hit = [...boxes].reverse().find((b) => pointInQuad(nx, ny, b.quad));
-    if (hit) placeItemAtBox(item, hit);
   };
 
   const openOutputWindow = () => {
@@ -794,38 +645,27 @@ export function MappingWorkspace() {
   };
 
   const handleCreateSetup = (
-    preset: "checkerboard" | "wall" | "empty",
+    preset: "spatial" | "empty",
     customName?: string,
   ) => {
-    const cols = 6;
-    const rows = 4;
-    const initialBoxes =
-      preset === "checkerboard"
-        ? generateCheckerboardBoxes(cols, rows)
-        : preset === "wall"
-          ? generateFullWallBoxes(cols, rows)
-          : [];
-    const defaultLabel =
-      preset === "checkerboard"
-        ? `Checkerboard ${cols}×${rows}`
-        : preset === "wall"
-          ? `Muur ${cols}×${rows}`
-          : `Opstelling ${setups.length + 1}`;
     createSetupMut.mutate({
-      name: customName || defaultLabel,
-      gridCols: cols,
-      gridRows: rows,
-      boxes: initialBoxes,
+      name:
+        customName ||
+        (preset === "spatial"
+          ? "Ruimtelijke opstelling"
+          : `Opstelling ${setups.length + 1}`),
+      projector: DEFAULT_PROJECTOR,
+      boxes: preset === "spatial" ? generateSpatialStarterBoxes() : [],
     });
   };
 
   const handleNewSetupPrompt = () => {
     const name = window.prompt(
-      "Naam voor de nieuwe opstelling:",
+      "Naam voor de nieuwe 3D-opstelling:",
       `Opstelling ${setups.length + 1}`,
     );
     if (!name || !name.trim()) return;
-    handleCreateSetup("checkerboard", name.trim());
+    handleCreateSetup("spatial", name.trim());
   };
 
   const handleNewScenePrompt = () => {
@@ -857,57 +697,65 @@ export function MappingWorkspace() {
     () => boxes.find((b) => b.id === selectedBoxId) ?? null,
     [boxes, selectedBoxId],
   );
-  const selectedPlacement = useMemo(
-    () => placements.find((p) => p.id === selectedPlacementId) ?? null,
-    [placements, selectedPlacementId],
+
+  const selectedProjectedFace = useMemo(
+    () => projectedFaces.find((f) => f.key === selectedFaceKey) ?? null,
+    [projectedFaces, selectedFaceKey],
   );
-  const selectedPlacementItem = selectedPlacement
-    ? itemsById.get(selectedPlacement.itemId) ?? null
+
+  const parsedSelectedFace = useMemo(
+    () => parseFaceKey(selectedFaceKey),
+    [selectedFaceKey],
+  );
+
+  const selectedFacePlacement = useMemo(() => {
+    if (!parsedSelectedFace) return null;
+    return (
+      placements.find(
+        (p) =>
+          p.boxId === parsedSelectedFace.boxId &&
+          p.face === parsedSelectedFace.face,
+      ) ?? null
+    );
+  }, [placements, parsedSelectedFace]);
+
+  const selectedFaceItem = selectedFacePlacement
+    ? itemsById.get(selectedFacePlacement.itemId) ?? null
     : null;
 
-  const previewItemId = draggingItemId ?? activeBrushItemId;
-  const previewItem = previewItemId ? itemsById.get(previewItemId) ?? null : null;
-  const hoverBox = hoverBoxId ? boxes.find((b) => b.id === hoverBoxId) ?? null : null;
-
-  const stageLayout = useMemo(
-    () => computeStageLayout(gridCols, gridRows),
-    [gridCols, gridRows],
-  );
+  const hoverBoxLabel = useMemo(() => {
+    if (!hoverFace) return null;
+    const idx = boxes.findIndex((b) => b.id === hoverFace.boxId);
+    if (idx < 0) return null;
+    return `Doos #${boxes[idx].label || idx + 1} · ${FACE_LABELS[hoverFace.face]}`;
+  }, [hoverFace, boxes]);
 
   const isDirty = setupDirty || sceneDirty;
   const isSaving = saveSetupMut.isPending || saveSceneMut.isPending;
 
-  // Empty state when no setups exist yet in D1
+  // Empty starter screen when no setups exist yet
   if (!setupsQuery.isLoading && setups.length === 0) {
     return (
       <div className="mapping-empty-root">
         <div className="mapping-empty-card">
-          <div className="mapping-empty-eyebrow">Projection Mapping</div>
-          <h2 className="mapping-empty-title">Start je eerste opstelling</h2>
+          <div className="mapping-empty-eyebrow">3D Projection Mapping</div>
+          <h2 className="mapping-empty-title">Start je virtuele 3D-theater</h2>
           <p className="mapping-empty-desc">
-            Een <strong>opstelling</strong> bepaalt waar de fysieke 1×1-dozen in
-            de ruimte staan en hoe ze gekalibreerd worden voor de beamer.
-            Daarbovenop bouw je een of meer <strong>scènes</strong> met beelden
-            uit Beeldbeheer.
+            Plaats <strong>1×1×1-dozen</strong> vrij in de 3D-ruimte, draai ze
+            in elke hoek (bv. 45°), stapel ze op elkaar en richt de{" "}
+            <strong>virtuele beamer</strong>. Daarbovenop kies je in een{" "}
+            <strong>scène</strong> per zichtbaar zijvlak een beeld uit
+            Beeldbeheer.
           </p>
           <div className="mapping-empty-actions">
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => handleCreateSetup("checkerboard")}
-              disabled={createSetupMut.isPending}
-            >
-              <Grid size={15} />
-              <span>Start met Checkerboard (6×4)</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => handleCreateSetup("wall")}
+              onClick={() => handleCreateSetup("spatial")}
               disabled={createSetupMut.isPending}
             >
               <Box size={15} />
-              <span>Volledige muur (6×4)</span>
+              <span>Start met ruimtelijke opstelling (5 dozen)</span>
             </button>
             <button
               type="button"
@@ -916,7 +764,7 @@ export function MappingWorkspace() {
               disabled={createSetupMut.isPending}
             >
               <Plus size={15} />
-              <span>Lege opstelling</span>
+              <span>Lege 3D-ruimte</span>
             </button>
           </div>
         </div>
@@ -939,7 +787,8 @@ export function MappingWorkspace() {
             >
               {setups.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.boxes.length} dozen)
+                  {s.name} ({s.id === activeSetupId ? boxes.length : s.boxes.length}{" "}
+                  dozen)
                 </option>
               ))}
             </select>
@@ -998,7 +847,7 @@ export function MappingWorkspace() {
             role="tab"
             aria-selected={mode === "setup"}
             className={`mapping-mode-tab ${mode === "setup" ? "is-active" : ""}`}
-            onClick={() => setMode("setup")}
+            onClick={() => handleModeChange("setup")}
           >
             <Box size={14} />
             <span>1. Opstelling</span>
@@ -1008,7 +857,7 @@ export function MappingWorkspace() {
             role="tab"
             aria-selected={mode === "calibrate"}
             className={`mapping-mode-tab ${mode === "calibrate" ? "is-active" : ""}`}
-            onClick={() => setMode("calibrate")}
+            onClick={() => handleModeChange("calibrate")}
           >
             <Crosshair size={14} />
             <span>2. Kalibratie</span>
@@ -1018,7 +867,7 @@ export function MappingWorkspace() {
             role="tab"
             aria-selected={mode === "scene"}
             className={`mapping-mode-tab ${mode === "scene" ? "is-active" : ""}`}
-            onClick={() => setMode("scene")}
+            onClick={() => handleModeChange("scene")}
           >
             <ImageIcon size={14} />
             <span>3. Scène</span>
@@ -1031,7 +880,7 @@ export function MappingWorkspace() {
             type="button"
             className={`btn mapping-toggle-btn ${showTestPattern ? "is-active" : ""}`}
             onClick={() => setShowTestPattern((v) => !v)}
-            title="Kalibratie-testpatroon tonen op canvas en beamer"
+            title="Kalibratie-testpatroon tonen op 3D-dozen en beamer"
           >
             <Grid size={14} />
             <span>Testpatroon</span>
@@ -1063,248 +912,226 @@ export function MappingWorkspace() {
         </div>
       </div>
 
-      {/* Main workspace: Stage + Context Sidebar */}
+      {/* Main workspace: 3D/Beamer Stage + Context Sidebar */}
       <div className="mapping-body">
         <div className="mapping-stage-column">
-          <div className="mapping-stage-frame">
-            <div
-              ref={stageRef}
-              className={`mapping-stage ${mode === "setup" && setupTool === "paint" ? "cursor-crosshair" : ""}`}
-              onPointerDown={handleStagePointerDown}
-              onPointerMove={handleStagePointerMove}
-              onPointerLeave={() => setHoverBoxId(null)}
-              onDragOver={handleStageDragOver}
-              onDrop={handleStageDrop}
-            >
-              <QuadWarpCanvas
-                boxes={boxes}
-                placements={placements}
-                itemsById={itemsById}
-                background={sceneBg}
-                showTestPattern={showTestPattern}
-                showEmptyBoxes={true}
-                selectedBoxId={selectedBoxId}
-                className="mapping-gl-canvas"
-              />
-
-              {/* Interactive SVG overlay */}
-              <svg
-                className="mapping-overlay-svg"
-                viewBox="0 0 1000 562.5"
-                preserveAspectRatio="none"
+          {/* Camera viewpoint bar */}
+          <div className="mapping-view-bar">
+            <div className="mapping-mode-tabs" role="tablist" aria-label="Camerastandpunt">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={stageView === "orbit"}
+                className={`mapping-mode-tab ${stageView === "orbit" ? "is-active" : ""}`}
+                onClick={() => setStageView("orbit")}
               >
-                {/* Unit grid lines in Setup mode */}
-                {mode === "setup" && (
-                  <g className="mapping-grid-lines">
-                    {Array.from({ length: gridCols + 1 }).map((_, col) => {
-                      const x = (stageLayout.originX + col * stageLayout.cellW) * 1000;
-                      const y0 = stageLayout.originY * 562.5;
-                      const y1 =
-                        (stageLayout.originY + gridRows * stageLayout.cellH) * 562.5;
-                      return (
-                        <line
-                          key={`vc-${col}`}
-                          x1={x}
-                          y1={y0}
-                          x2={x}
-                          y2={y1}
-                          stroke="rgba(255,255,255,0.18)"
-                          strokeWidth="1"
-                          strokeDasharray="3 3"
-                        />
-                      );
-                    })}
-                    {Array.from({ length: gridRows + 1 }).map((_, row) => {
-                      const y = (stageLayout.originY + row * stageLayout.cellH) * 562.5;
-                      const x0 = stageLayout.originX * 1000;
-                      const x1 =
-                        (stageLayout.originX + gridCols * stageLayout.cellW) * 1000;
-                      return (
-                        <line
-                          key={`hr-${row}`}
-                          x1={x0}
-                          y1={y}
-                          x2={x1}
-                          y2={y}
-                          stroke="rgba(255,255,255,0.18)"
-                          strokeWidth="1"
-                          strokeDasharray="3 3"
-                        />
-                      );
-                    })}
-                  </g>
-                )}
-
-                {/* Box outlines & labels */}
-                {boxes.map((box, idx) => {
-                  const pts = box.quad
-                    .map((p) => `${(p.x * 1000).toFixed(1)},${(p.y * 562.5).toFixed(1)}`)
-                    .join(" ");
-                  const cx =
-                    ((box.quad[0].x + box.quad[1].x + box.quad[2].x + box.quad[3].x) /
-                      4) *
-                    1000;
-                  const cy =
-                    ((box.quad[0].y + box.quad[1].y + box.quad[2].y + box.quad[3].y) /
-                      4) *
-                    562.5;
-
-                  const isSelected = box.id === selectedBoxId && mode !== "scene";
-                  const slice = resolveBoxSlice(box, placements);
-                  const isPlacementSelected =
-                    mode === "scene" &&
-                    selectedPlacementId !== null &&
-                    slice?.placement.id === selectedPlacementId;
-
-                  // Highlight boxes that would be covered by hovered brush/dragged item
-                  let isPreviewCovered = false;
-                  if (mode === "scene" && previewItem && hoverBox) {
-                    const bxC = box.x + 0.5;
-                    const byC = box.y + 0.5;
-                    isPreviewCovered =
-                      bxC >= hoverBox.x &&
-                      bxC <= hoverBox.x + previewItem.width &&
-                      byC >= hoverBox.y &&
-                      byC <= hoverBox.y + previewItem.height;
-                  }
-
-                  const stroke = isPreviewCovered
-                    ? "#38bdf8"
-                    : isSelected || isPlacementSelected
-                      ? "#facc15"
-                      : mode === "calibrate"
-                        ? "rgba(255,255,255,0.55)"
-                        : "rgba(255,255,255,0.22)";
-
-                  const strokeWidth =
-                    isPreviewCovered || isSelected || isPlacementSelected ? 2.2 : 1;
-
-                  return (
-                    <g key={box.id}>
-                      <polygon
-                        points={pts}
-                        fill={
-                          isPreviewCovered
-                            ? "rgba(56, 189, 248, 0.22)"
-                            : "transparent"
-                        }
-                        stroke={stroke}
-                        strokeWidth={strokeWidth}
-                      />
-                      {(mode === "setup" || mode === "calibrate") && (
-                        <text
-                          x={cx}
-                          y={cy + 4}
-                          textAnchor="middle"
-                          fontSize="11"
-                          fontFamily="ui-monospace, monospace"
-                          fill={isSelected ? "#facc15" : "rgba(255,255,255,0.75)"}
-                        >
-                          {box.label || idx + 1}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-
-                {/* Preview bounding rect in Scene mode for multi-box items */}
-                {mode === "scene" && previewItem && hoverBox && (
-                  (() => {
-                    const tl = unitToNormalized(
-                      hoverBox.x,
-                      hoverBox.y,
-                      gridCols,
-                      gridRows,
-                    );
-                    const br = unitToNormalized(
-                      hoverBox.x + previewItem.width,
-                      hoverBox.y + previewItem.height,
-                      gridCols,
-                      gridRows,
-                    );
-                    return (
-                      <rect
-                        x={tl.x * 1000}
-                        y={tl.y * 562.5}
-                        width={(br.x - tl.x) * 1000}
-                        height={(br.y - tl.y) * 562.5}
-                        fill="none"
-                        stroke="#38bdf8"
-                        strokeWidth="2"
-                        strokeDasharray="6 4"
-                      />
-                    );
-                  })()
-                )}
-              </svg>
-
-              {/* Corner handles in Calibrate mode */}
-              {mode === "calibrate" &&
-                selectedBox &&
-                selectedBox.quad.map((pt, cornerIdx) => {
-                  const isCornerSelected = selectedCornerIdx === cornerIdx;
-                  return (
-                    <button
-                      key={`${selectedBox.id}-c-${cornerIdx}`}
-                      type="button"
-                      className={`mapping-corner-handle ${isCornerSelected ? "is-selected" : ""}`}
-                      style={{
-                        left: `${pt.x * 100}%`,
-                        top: `${pt.y * 100}%`,
-                      }}
-                      title={`Hoek ${CORNER_LABELS[cornerIdx]} — sleep of gebruik pijltjestoetsen`}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        const { nx, ny } = getNormalizedCoords(
-                          e.clientX,
-                          e.clientY,
-                        );
-                        setSelectedCornerIdx(cornerIdx);
-                        setDrag({
-                          kind: "corner",
-                          boxId: selectedBox.id,
-                          cornerIndex: cornerIdx,
-                          startNx: nx,
-                          startNy: ny,
-                          origX: selectedBox.x,
-                          origY: selectedBox.y,
-                          origQuad: selectedBox.quad,
-                        });
-                      }}
-                    >
-                      <span>{CORNER_LABELS[cornerIdx]}</span>
-                    </button>
-                  );
-                })}
+                <Compass size={13} />
+                <span>3D Ruimte</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={stageView === "top"}
+                className={`mapping-mode-tab ${stageView === "top" ? "is-active" : ""}`}
+                onClick={() => setStageView("top")}
+              >
+                <MapPin size={13} />
+                <span>Bovenaanzicht</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={stageView === "beamer"}
+                className={`mapping-mode-tab ${stageView === "beamer" ? "is-active" : ""}`}
+                onClick={() => setStageView("beamer")}
+              >
+                <Projector size={13} />
+                <span>Beamer-view</span>
+              </button>
             </div>
+
+            {hoverBoxLabel && mode === "scene" && stageView !== "beamer" && (
+              <span className="mapping-hover-pill">{hoverBoxLabel}</span>
+            )}
+          </div>
+
+          <div className="mapping-stage-frame">
+            {stageView === "beamer" ? (
+              <div
+                ref={beamerStageRef}
+                className="mapping-stage"
+                onPointerDown={handleBeamerPointerDown}
+                onDragOver={(e) => {
+                  if (mode === "scene") e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  if (mode !== "scene") return;
+                  e.preventDefault();
+                  const itemId = Number(
+                    e.dataTransfer.getData("text/ruimtes-item-id"),
+                  );
+                  if (!itemId) return;
+                  const { nx, ny } = getBeamerNormalized(e.clientX, e.clientY);
+                  const hit = [...projectedFaces]
+                    .reverse()
+                    .find((f) => pointInQuad(nx, ny, f.quad));
+                  if (hit) assignItemToFace(hit.boxId, hit.face, itemId);
+                }}
+              >
+                <QuadWarpCanvas
+                  faces={projectedFaces}
+                  itemsById={itemsById}
+                  background={sceneBg}
+                  showTestPattern={showTestPattern}
+                  showEmptyFaces={true}
+                  selectedFaceKey={selectedFaceKey}
+                  className="mapping-gl-canvas"
+                />
+
+                <svg
+                  className="mapping-overlay-svg"
+                  viewBox="0 0 1000 562.5"
+                  preserveAspectRatio="none"
+                >
+                  {projectedFaces.map((f) => {
+                    const pts = f.quad
+                      .map(
+                        (p) =>
+                          `${(p.x * 1000).toFixed(1)},${(p.y * 562.5).toFixed(1)}`,
+                      )
+                      .join(" ");
+                    const cx =
+                      ((f.quad[0].x + f.quad[1].x + f.quad[2].x + f.quad[3].x) /
+                        4) *
+                      1000;
+                    const cy =
+                      ((f.quad[0].y + f.quad[1].y + f.quad[2].y + f.quad[3].y) /
+                        4) *
+                      562.5;
+                    const isSelected = f.key === selectedFaceKey;
+                    return (
+                      <g key={f.key}>
+                        <polygon
+                          points={pts}
+                          fill="transparent"
+                          stroke={
+                            isSelected
+                              ? "#facc15"
+                              : mode === "calibrate"
+                                ? "rgba(56, 189, 248, 0.7)"
+                                : "rgba(255, 255, 255, 0.25)"
+                          }
+                          strokeWidth={isSelected ? 2.2 : 1.1}
+                        />
+                        {mode === "calibrate" && (
+                          <text
+                            x={cx}
+                            y={cy + 4}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontFamily="ui-monospace, monospace"
+                            fill={
+                              isSelected ? "#facc15" : "rgba(255,255,255,0.8)"
+                            }
+                          >
+                            #{f.boxLabel}·{FACE_LABELS[f.face]}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                {/* 4-point millimeter warp handles in Calibrate mode */}
+                {mode === "calibrate" &&
+                  selectedProjectedFace &&
+                  selectedProjectedFace.quad.map((pt, cornerIdx) => {
+                    const box = boxes.find(
+                      (b) => b.id === selectedProjectedFace.boxId,
+                    );
+                    const curWarp =
+                      box?.faceWarps?.[selectedProjectedFace.face] ??
+                      createZeroWarp();
+                    const isCornerSel = selectedCornerIdx === cornerIdx;
+                    return (
+                      <button
+                        key={`${selectedProjectedFace.key}-c-${cornerIdx}`}
+                        type="button"
+                        className={`mapping-corner-handle ${isCornerSel ? "is-selected" : ""}`}
+                        style={{
+                          left: `${pt.x * 100}%`,
+                          top: `${pt.y * 100}%`,
+                        }}
+                        title={`Hoek ${CORNER_LABELS[cornerIdx]} fijn bijstellen`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          const { nx, ny } = getBeamerNormalized(
+                            e.clientX,
+                            e.clientY,
+                          );
+                          setSelectedCornerIdx(cornerIdx);
+                          setCornerDrag({
+                            boxId: selectedProjectedFace.boxId,
+                            face: selectedProjectedFace.face,
+                            cornerIndex: cornerIdx,
+                            startNx: nx,
+                            startNy: ny,
+                            origWarp: curWarp,
+                          });
+                        }}
+                      >
+                        <span>{CORNER_LABELS[cornerIdx]}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            ) : (
+              <div className="mapping-stage mapping-stage-3d">
+                <Theater3DCanvas
+                  boxes={boxes}
+                  projector={projector}
+                  placements={placements}
+                  itemsById={itemsById}
+                  mode={mode}
+                  placeOnFloor={mode === "setup" && placeOnFloor}
+                  snapFloor={snapFloor}
+                  cameraPreset={stageView as CameraPreset}
+                  showTestPattern={showTestPattern}
+                  selectedBoxId={selectedBoxId}
+                  selectedFaceKey={selectedFaceKey}
+                  onSelectBox={setSelectedBoxId}
+                  onMoveBox={moveBoxXZ}
+                  onPlaceBoxAt={(x, z) => {
+                    addBoxAt(x, 0, z, 0);
+                    setPlaceOnFloor(false);
+                  }}
+                  onFaceClick={handleFaceClick}
+                  onFaceDrop={assignItemToFace}
+                  onHoverFaceChange={setHoverFace}
+                />
+              </div>
+            )}
           </div>
 
           <div className="mapping-stage-hint">
-            {mode === "setup" && setupTool === "paint" && (
+            {stageView !== "beamer" && mode === "setup" && (
               <span>
-                Klik op het raster om 1×1-dozen te plaatsen of weg te halen
-                (Minecraft-stijl). Aansluitende dozen vormen samen één doorlopend
-                projectievlak.
+                Sleep een doos vrij over de vloer, draai de camera door naast de
+                dozen te slepen, en stel rechts de rotatie (bv. 45°) of hoogte in.
               </span>
             )}
-            {mode === "setup" && setupTool === "move" && (
+            {stageView === "beamer" && mode === "calibrate" && (
               <span>
-                Sleep een doos om ze te verplaatsen. Zet <strong>Snap op raster</strong>{" "}
-                uit om dozen volledig vrij in de ruimte te positioneren.
-              </span>
-            )}
-            {mode === "calibrate" && (
-              <span>
-                Selecteer een doos en sleep de 4 hoeken (TL, TR, BR, BL) op je
-                fysieke doos. Pijltjestoetsen voor fijnafstelling (Shift = grotere
-                stap).
+                Beamer-standpunt (16:9). Pas rechts de virtuele beamer aan, of
+                klik een zichtbaar zijvlak aan om de 4 hoeken (TL, TR, BR, BL) op
+                de millimeter bij te trekken.
               </span>
             )}
             {mode === "scene" && (
               <span>
-                Sleep een beeld uit Beeldbeheer op een doos, of klik een beeld
-                rechts en klik op het canvas. Grotere beelden (bv. 2×1, 4×3) lopen
-                automatisch door over aangrenzende dozen.
+                Klik een beeld rechts en klik op een zijvlak van een 3D-doos (of
+                sleep het rechtstreeks op het vlak). Bij een 45° gedraaide doos
+                kun je op beide zichtbare zijden een eigen beeld plaatsen.
               </span>
             )}
           </div>
@@ -1315,7 +1142,7 @@ export function MappingWorkspace() {
           {mode === "setup" && (
             <div className="mapping-panel">
               <div className="mapping-panel-section">
-                <h3 className="mapping-panel-title">Opstelling</h3>
+                <h3 className="mapping-panel-title">3D Opstelling</h3>
                 <label className="mapping-field">
                   <span>Naam</span>
                   <input
@@ -1329,106 +1156,213 @@ export function MappingWorkspace() {
                   />
                 </label>
 
-                <div className="mapping-grid-dims">
-                  <label className="mapping-field">
-                    <span>Kolommen</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={24}
-                      className="mapping-input tabular"
-                      value={gridCols}
-                      onChange={(e) =>
-                        handleGridResize(Number(e.target.value) || 1, gridRows)
-                      }
-                    />
-                  </label>
-                  <label className="mapping-field">
-                    <span>Rijen</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={16}
-                      className="mapping-input tabular"
-                      value={gridRows}
-                      onChange={(e) =>
-                        handleGridResize(gridCols, Number(e.target.value) || 1)
-                      }
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="mapping-panel-section">
-                <h3 className="mapping-panel-title">Gereedschap</h3>
                 <div className="mapping-tool-row">
                   <button
                     type="button"
-                    className={`btn ${setupTool === "paint" ? "btn-primary" : ""}`}
-                    onClick={() => setSetupTool("paint")}
+                    className="btn btn-primary"
+                    onClick={() => {
+                      const offset = (boxes.length % 5) * 0.4 - 0.8;
+                      addBoxAt(
+                        Math.round(offset * 10) / 10,
+                        0,
+                        Math.round((Math.random() * 1.4 - 0.7) * 10) / 10,
+                        0,
+                      );
+                    }}
                   >
-                    <Box size={14} />
-                    <span>Bouwen</span>
+                    <Plus size={14} />
+                    <span>+ 1×1×1 Doos</span>
                   </button>
                   <button
                     type="button"
-                    className={`btn ${setupTool === "move" ? "btn-primary" : ""}`}
-                    onClick={() => setSetupTool("move")}
+                    className={`btn ${placeOnFloor ? "btn-primary" : ""}`}
+                    onClick={() => setPlaceOnFloor((v) => !v)}
+                    title="Klik ergens op de 3D-vloer om een doos neer te zetten"
                   >
-                    <Move size={14} />
-                    <span>Verplaatsen</span>
+                    <MapPin size={14} />
+                    <span>Klik op vloer</span>
                   </button>
                 </div>
 
-                {setupTool === "move" && (
-                  <label className="mapping-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={snapToGrid}
-                      onChange={(e) => setSnapToGrid(e.target.checked)}
-                    />
-                    <span>Snap op raster (uit = vrij bewegen)</span>
-                  </label>
-                )}
+                <label className="mapping-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={snapFloor}
+                    onChange={(e) => setSnapFloor(e.target.checked)}
+                  />
+                  <span>Snap op 0,5 m (uit = volledig vrij)</span>
+                </label>
               </div>
 
+              {selectedBox ? (
+                <div className="mapping-panel-section">
+                  <div className="mapping-selected-header">
+                    <h3 className="mapping-panel-title">
+                      Doos #{selectedBox.label || "?"}
+                    </h3>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        addBoxAt(
+                          selectedBox.position.x,
+                          selectedBox.position.y + 1,
+                          selectedBox.position.z,
+                          selectedBox.rotY,
+                        )
+                      }
+                      title="Plaats een 1×1×1 doos recht bovenop deze doos"
+                    >
+                      <Layers size={13} />
+                      <span>Stapel erboven</span>
+                    </button>
+                  </div>
+
+                  <label className="mapping-field">
+                    <div className="mapping-slider-head">
+                      <span>Rotatie (Y-as)</span>
+                      <strong className="tabular">
+                        {Math.round(selectedBox.rotY)}°
+                      </strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={selectedBox.rotY}
+                      onChange={(e) =>
+                        updateBox(selectedBox.id, {
+                          rotY: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <div className="mapping-angle-pills">
+                    {[-45, 0, 30, 45, 90].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        className={`mapping-size-pill tabular ${Math.round(selectedBox.rotY) === deg ? "is-active" : ""}`}
+                        onClick={() => updateBox(selectedBox.id, { rotY: deg })}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="mapping-vec3-grid">
+                    <label className="mapping-field">
+                      <span>X (m)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        className="mapping-input tabular"
+                        value={selectedBox.position.x}
+                        onChange={(e) =>
+                          updateBox(selectedBox.id, {
+                            position: {
+                              ...selectedBox.position,
+                              x: Number(e.target.value) || 0,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="mapping-field">
+                      <span>Hoogte Y</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0}
+                        className="mapping-input tabular"
+                        value={selectedBox.position.y}
+                        onChange={(e) =>
+                          updateBox(selectedBox.id, {
+                            position: {
+                              ...selectedBox.position,
+                              y: Math.max(0, Number(e.target.value) || 0),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="mapping-field">
+                      <span>Diepte Z</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        className="mapping-input tabular"
+                        value={selectedBox.position.z}
+                        onChange={(e) =>
+                          updateBox(selectedBox.id, {
+                            position: {
+                              ...selectedBox.position,
+                              z: Number(e.target.value) || 0,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-danger mapping-full-btn"
+                    onClick={() => {
+                      setBoxes((prev) =>
+                        prev.filter((b) => b.id !== selectedBox.id),
+                      );
+                      setPlacements((prev) =>
+                        prev.filter((p) => p.boxId !== selectedBox.id),
+                      );
+                      setSelectedBoxId(null);
+                      setSetupDirty(true);
+                      setSceneDirty(true);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>Doos verwijderen</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="mapping-panel-section">
+                  <p className="mapping-muted-note">
+                    Klik een doos in de 3D-ruimte aan om ze te verplaatsen, te
+                    roteren of een doos erbovenop te stapelen.
+                  </p>
+                </div>
+              )}
+
               <div className="mapping-panel-section">
-                <h3 className="mapping-panel-title">Patronen (1×1 dozen)</h3>
-                <div className="mapping-preset-grid">
+                <h3 className="mapping-panel-title">Snelacties</h3>
+                <div className="mapping-tool-row">
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => applyPreset("checkerboard")}
+                    onClick={() => {
+                      setBoxes(generateSpatialStarterBoxes());
+                      setSelectedBoxId(null);
+                      setSetupDirty(true);
+                    }}
                   >
-                    Checkerboard
+                    Voorbeeld (5)
                   </button>
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => applyPreset("wall")}
-                  >
-                    Volledige muur
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => applyPreset("pyramid")}
-                  >
-                    Piramide
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => applyPreset("clear")}
+                    onClick={() => {
+                      setBoxes([]);
+                      setSelectedBoxId(null);
+                      setSetupDirty(true);
+                    }}
                   >
                     Leegmaken
                   </button>
                 </div>
-              </div>
-
-              <div className="mapping-panel-section">
                 <div className="mapping-stat-row">
-                  <span>Aantal dozen</span>
+                  <span>Aantal 1×1×1 dozen</span>
                   <strong className="tabular">{boxes.length}</strong>
                 </div>
                 {activeSetupId && (
@@ -1456,7 +1390,91 @@ export function MappingWorkspace() {
           {mode === "calibrate" && (
             <div className="mapping-panel">
               <div className="mapping-panel-section">
-                <h3 className="mapping-panel-title">Kalibratie (Quad-Warp)</h3>
+                <div className="mapping-selected-header">
+                  <h3 className="mapping-panel-title">Virtuele Beamer</h3>
+                  <button
+                    type="button"
+                    className="mapping-clear-brush"
+                    onClick={() => {
+                      setProjector(DEFAULT_PROJECTOR);
+                      setSetupDirty(true);
+                    }}
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <label className="mapping-field">
+                  <div className="mapping-slider-head">
+                    <span>Lens (FOV)</span>
+                    <strong className="tabular">{projector.fov}°</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={15}
+                    max={80}
+                    step={1}
+                    value={projector.fov}
+                    onChange={(e) => {
+                      setProjector((p) => ({
+                        ...p,
+                        fov: Number(e.target.value),
+                      }));
+                      setSetupDirty(true);
+                    }}
+                  />
+                </label>
+
+                <div className="mapping-field">
+                  <span>Beamer positie (m)</span>
+                  <div className="mapping-vec3-grid">
+                    {(["x", "y", "z"] as const).map((axis) => (
+                      <label key={axis} className="mapping-field">
+                        <span>{axis.toUpperCase()}</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          className="mapping-input tabular"
+                          value={projector.position[axis]}
+                          onChange={(e) => {
+                            const v = Number(e.target.value) || 0;
+                            setProjector((p) => ({
+                              ...p,
+                              position: { ...p.position, [axis]: v },
+                            }));
+                            setSetupDirty(true);
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mapping-field">
+                  <span>Richtpunt (m)</span>
+                  <div className="mapping-vec3-grid">
+                    {(["x", "y", "z"] as const).map((axis) => (
+                      <label key={axis} className="mapping-field">
+                        <span>{axis.toUpperCase()}</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          className="mapping-input tabular"
+                          value={projector.target[axis]}
+                          onChange={(e) => {
+                            const v = Number(e.target.value) || 0;
+                            setProjector((p) => ({
+                              ...p,
+                              target: { ...p.target, [axis]: v },
+                            }));
+                            setSetupDirty(true);
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
                 <label className="mapping-checkbox">
                   <input
                     type="checkbox"
@@ -1465,60 +1483,75 @@ export function MappingWorkspace() {
                   />
                   <span>Testpatroon op dozen tonen</span>
                 </label>
-
-                <div className="mapping-tool-row">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={resetSelectedWarp}
-                    disabled={!selectedBox}
-                  >
-                    <RotateCcw size={14} />
-                    <span>Reset doos</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={resetAllWarps}
-                    disabled={boxes.length === 0}
-                  >
-                    <RotateCcw size={14} />
-                    <span>Reset alles</span>
-                  </button>
-                </div>
               </div>
 
-              {selectedBox ? (
-                <div className="mapping-panel-section">
-                  <h3 className="mapping-panel-title">
-                    Doos #{selectedBox.label || "?"} (x: {selectedBox.x}, y:{" "}
-                    {selectedBox.y})
-                  </h3>
-                  <div className="mapping-corners-table">
-                    {selectedBox.quad.map((pt, i) => (
-                      <div
-                        key={CORNER_LABELS[i]}
-                        className={`mapping-corner-row ${selectedCornerIdx === i ? "is-selected" : ""}`}
-                        onClick={() => setSelectedCornerIdx(i)}
+              <div className="mapping-panel-section">
+                <h3 className="mapping-panel-title">
+                  4-punts fijnafstelling per vlak
+                </h3>
+                {selectedProjectedFace ? (
+                  <>
+                    <div className="mapping-selected-header">
+                      <strong>
+                        Doos #{selectedProjectedFace.boxLabel} ·{" "}
+                        {FACE_LABELS[selectedProjectedFace.face]}
+                      </strong>
+                      <button
+                        type="button"
+                        className="mapping-clear-brush"
+                        onClick={() => {
+                          setBoxes((prev) =>
+                            prev.map((b) => {
+                              if (b.id !== selectedProjectedFace.boxId) return b;
+                              const next = { ...(b.faceWarps ?? {}) };
+                              delete next[selectedProjectedFace.face];
+                              return { ...b, faceWarps: next };
+                            }),
+                          );
+                          setSetupDirty(true);
+                        }}
                       >
-                        <span className="mapping-corner-tag">
-                          {CORNER_LABELS[i]}
-                        </span>
-                        <span className="tabular">
-                          {(pt.x * 100).toFixed(1)}%, {(pt.y * 100).toFixed(1)}%
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="mapping-panel-section">
+                        Reset vlak
+                      </button>
+                    </div>
+                    <div className="mapping-corners-table">
+                      {selectedProjectedFace.quad.map((pt, i) => (
+                        <div
+                          key={CORNER_LABELS[i]}
+                          className={`mapping-corner-row ${selectedCornerIdx === i ? "is-selected" : ""}`}
+                          onClick={() => setSelectedCornerIdx(i)}
+                        >
+                          <span className="mapping-corner-tag">
+                            {CORNER_LABELS[i]}
+                          </span>
+                          <span className="tabular">
+                            {(pt.x * 100).toFixed(1)}%, {(pt.y * 100).toFixed(1)}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
                   <p className="mapping-muted-note">
-                    Klik op een doos op het canvas om de 4 hoekpunten te
-                    verslepen.
+                    Klik op een zichtbaar doosvlak in de Beamer-view om de 4
+                    hoeken fijn bij te trekken.
                   </p>
-                </div>
-              )}
+                )}
+
+                <button
+                  type="button"
+                  className="btn mapping-full-btn"
+                  onClick={() => {
+                    setBoxes((prev) =>
+                      prev.map((b) => ({ ...b, faceWarps: undefined })),
+                    );
+                    setSetupDirty(true);
+                  }}
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset alle hoekcorrecties</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -1555,7 +1588,7 @@ export function MappingWorkspace() {
                     className="btn"
                     onClick={() => {
                       setPlacements([]);
-                      setSelectedPlacementId(null);
+                      setSelectedFaceKey(null);
                       setSceneDirty(true);
                     }}
                     disabled={placements.length === 0}
@@ -1580,22 +1613,22 @@ export function MappingWorkspace() {
                 </div>
               </div>
 
-              {selectedPlacement && selectedPlacementItem && (
+              {parsedSelectedFace && selectedFacePlacement && selectedFaceItem && (
                 <div className="mapping-panel-section mapping-selected-placement">
                   <div className="mapping-selected-header">
-                    <strong>{selectedPlacementItem.name}</strong>
-                    <span className="tabular mapping-dim-pill">
-                      {selectedPlacement.spanW}×{selectedPlacement.spanH}
+                    <strong>{selectedFaceItem.name}</strong>
+                    <span className="mapping-dim-pill">
+                      {FACE_LABELS[parsedSelectedFace.face]}
                     </span>
                   </div>
                   <div className="mapping-tool-row">
                     <button
                       type="button"
-                      className={`btn ${selectedPlacement.flipX ? "btn-primary" : ""}`}
+                      className={`btn ${selectedFacePlacement.flipX ? "btn-primary" : ""}`}
                       onClick={() => {
                         setPlacements((prev) =>
                           prev.map((p) =>
-                            p.id === selectedPlacement.id
+                            p.id === selectedFacePlacement.id
                               ? { ...p, flipX: !p.flipX }
                               : p,
                           ),
@@ -1608,11 +1641,11 @@ export function MappingWorkspace() {
                     </button>
                     <button
                       type="button"
-                      className={`btn ${selectedPlacement.flipY ? "btn-primary" : ""}`}
+                      className={`btn ${selectedFacePlacement.flipY ? "btn-primary" : ""}`}
                       onClick={() => {
                         setPlacements((prev) =>
                           prev.map((p) =>
-                            p.id === selectedPlacement.id
+                            p.id === selectedFacePlacement.id
                               ? { ...p, flipY: !p.flipY }
                               : p,
                           ),
@@ -1628,9 +1661,8 @@ export function MappingWorkspace() {
                       className="btn btn-danger"
                       onClick={() => {
                         setPlacements((prev) =>
-                          prev.filter((p) => p.id !== selectedPlacement.id),
+                          prev.filter((p) => p.id !== selectedFacePlacement.id),
                         );
-                        setSelectedPlacementId(null);
                         setSceneDirty(true);
                       }}
                     >
@@ -1706,17 +1738,12 @@ export function MappingWorkspace() {
                             String(item.id),
                           );
                           e.dataTransfer.effectAllowed = "copy";
-                          setDraggingItemId(item.id);
-                        }}
-                        onDragEnd={() => {
-                          setDraggingItemId(null);
-                          setHoverBoxId(null);
                         }}
                         onClick={() =>
                           setActiveBrushItemId(isBrush ? null : item.id)
                         }
                         className={`mapping-lib-card ${isBrush ? "is-active" : ""}`}
-                        title={`${item.name} (${item.width}×${item.height}) — klik of sleep naar een doos`}
+                        title={`${item.name} (${item.width}×${item.height}) — klik of sleep naar een 3D-doosvlak`}
                       >
                         <div className="mapping-lib-thumb">
                           <img

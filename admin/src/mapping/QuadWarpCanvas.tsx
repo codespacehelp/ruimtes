@@ -1,15 +1,17 @@
 import { useEffect, useRef } from "react";
-import type { BoxDef, Item, ScenePlacement } from "../types";
-import { computeProjectiveWeights, resolveBoxSlice } from "./geometry";
+import type { Item } from "../types";
+import {
+  computeProjectiveWeights,
+  type ProjectedFaceQuad,
+} from "./geometry";
 
 interface QuadWarpCanvasProps {
-  boxes: BoxDef[];
-  placements: ScenePlacement[];
+  faces: ProjectedFaceQuad[];
   itemsById: Map<number, Item>;
   background: string;
   showTestPattern: boolean;
-  showEmptyBoxes?: boolean;
-  selectedBoxId?: string | null;
+  showEmptyFaces?: boolean;
+  selectedFaceKey?: string | null;
   className?: string;
 }
 
@@ -36,7 +38,7 @@ const FRAGMENT_SHADER = `
   uniform float u_hasTex;
   uniform float u_opacity;
   uniform float u_showTestPattern;
-  uniform float u_showEmptyBox;
+  uniform float u_showEmptyFace;
   uniform float u_isSelected;
 
   varying vec3 v_uvq;
@@ -46,48 +48,45 @@ const FRAGMENT_SHADER = `
     vec2 uv = v_uvq.xy / v_uvq.z;
     vec2 luv = v_localq.xy / v_localq.z;
 
-    vec4 color = vec4(0.0, 0.0, 0.0, 0.0);
+    // Default to opaque black so closer boxes occlude farther boxes on the beamer
+    vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
 
     if (u_hasTex > 0.5) {
       if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
         vec4 texColor = texture2D(u_tex, uv);
-        color = vec4(texColor.rgb, texColor.a * u_opacity);
+        color = vec4(texColor.rgb * texColor.a * u_opacity, 1.0);
       }
-    } else if (u_showEmptyBox > 0.5) {
-      color = vec4(0.16, 0.16, 0.17, 1.0);
+    } else if (u_showEmptyFace > 0.5) {
+      color = vec4(0.14, 0.14, 0.16, 1.0);
     }
 
     if (u_showTestPattern > 0.5) {
       float edge = min(min(luv.x, 1.0 - luv.x), min(luv.y, 1.0 - luv.y));
       float border = step(edge, 0.032);
 
-      // 4x4 internal grid
       vec2 g = abs(fract(luv * 4.0 - 0.5) - 0.5);
       float gridLine = 1.0 - step(0.035, min(g.x, g.y));
 
-      // Diagonals
       float d1 = abs(luv.x - luv.y);
       float d2 = abs(luv.x - (1.0 - luv.y));
-      float diag = 1.0 - step(0.014, min(d1, d2));
+      float diag = 1.0 - step(0.015, min(d1, d2));
 
-      // Center circle
       float distC = length(luv - vec2(0.5, 0.5));
-      float ring = step(abs(distC - 0.16), 0.014);
+      float ring = step(abs(distC - 0.16), 0.015);
 
       vec3 patternCol = u_isSelected > 0.5
         ? vec3(1.0, 0.85, 0.15)
         : vec3(1.0, 1.0, 1.0);
 
       float mask = max(max(border, ring), max(gridLine * 0.45, diag * 0.7));
-      vec3 baseRgb = mix(vec3(0.05, 0.05, 0.06), color.rgb, color.a);
-      vec3 finalRgb = mix(baseRgb, patternCol, mask);
-      color = vec4(finalRgb, 1.0);
-    } else if (u_showEmptyBox > 0.5 && u_hasTex < 0.5) {
+      vec3 baseRgb = max(vec3(0.04, 0.04, 0.05), color.rgb);
+      color = vec4(mix(baseRgb, patternCol, mask), 1.0);
+    } else if (u_showEmptyFace > 0.5 && u_hasTex < 0.5) {
       float edge = min(min(luv.x, 1.0 - luv.x), min(luv.y, 1.0 - luv.y));
       float border = step(edge, 0.018);
       vec3 borderCol = u_isSelected > 0.5
         ? vec3(1.0, 0.85, 0.15)
-        : vec3(0.45, 0.45, 0.48);
+        : vec3(0.42, 0.42, 0.46);
       color = vec4(mix(color.rgb, borderCol, border), 1.0);
     }
 
@@ -131,13 +130,12 @@ interface TextureEntry {
 }
 
 export function QuadWarpCanvas({
-  boxes,
-  placements,
+  faces,
   itemsById,
   background,
   showTestPattern,
-  showEmptyBoxes = false,
-  selectedBoxId = null,
+  showEmptyFaces = false,
+  selectedFaceKey = null,
   className,
 }: QuadWarpCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -156,28 +154,26 @@ export function QuadWarpCanvas({
       uHasTex: WebGLUniformLocation | null;
       uOpacity: WebGLUniformLocation | null;
       uShowTestPattern: WebGLUniformLocation | null;
-      uShowEmptyBox: WebGLUniformLocation | null;
+      uShowEmptyFace: WebGLUniformLocation | null;
       uIsSelected: WebGLUniformLocation | null;
     };
   } | null>(null);
 
   const propsRef = useRef({
-    boxes,
-    placements,
+    faces,
     itemsById,
     background,
     showTestPattern,
-    showEmptyBoxes,
-    selectedBoxId,
+    showEmptyFaces,
+    selectedFaceKey,
   });
   propsRef.current = {
-    boxes,
-    placements,
+    faces,
     itemsById,
     background,
     showTestPattern,
-    showEmptyBoxes,
-    selectedBoxId,
+    showEmptyFaces,
+    selectedFaceKey,
   };
 
   const renderRef = useRef<() => void>(() => {});
@@ -203,9 +199,7 @@ export function QuadWarpCanvas({
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      return;
-    }
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
 
     const buffer = gl.createBuffer();
     if (!buffer) return;
@@ -242,7 +236,7 @@ export function QuadWarpCanvas({
         uHasTex: gl.getUniformLocation(program, "u_hasTex"),
         uOpacity: gl.getUniformLocation(program, "u_opacity"),
         uShowTestPattern: gl.getUniformLocation(program, "u_showTestPattern"),
-        uShowEmptyBox: gl.getUniformLocation(program, "u_showEmptyBox"),
+        uShowEmptyFace: gl.getUniformLocation(program, "u_showEmptyFace"),
         uIsSelected: gl.getUniformLocation(program, "u_isSelected"),
       },
     };
@@ -331,8 +325,7 @@ export function QuadWarpCanvas({
       ctx.clear(ctx.COLOR_BUFFER_BIT);
 
       ctx.useProgram(prog);
-      ctx.enable(ctx.BLEND);
-      ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE_MINUS_SRC_ALPHA);
+      ctx.disable(ctx.BLEND);
 
       ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
       const stride = 9 * 4;
@@ -348,34 +341,33 @@ export function QuadWarpCanvas({
       ctx.activeTexture(ctx.TEXTURE0);
       ctx.uniform1i(locs.uTex, 0);
       ctx.uniform1f(locs.uShowTestPattern, p.showTestPattern ? 1 : 0);
-      ctx.uniform1f(locs.uShowEmptyBox, p.showEmptyBoxes ? 1 : 0);
+      ctx.uniform1f(locs.uShowEmptyFace, p.showEmptyFaces ? 1 : 0);
 
-      for (const box of p.boxes) {
-        const slice = resolveBoxSlice(box, p.placements);
-        const item = slice ? p.itemsById.get(slice.placement.itemId) : undefined;
+      for (const faceQuad of p.faces) {
+        const placement = faceQuad.placement;
+        const item = placement ? p.itemsById.get(placement.itemId) : undefined;
         const texUrl = item ? item.potUrl || item.imageUrl : null;
         const tex = texUrl ? ensureTexture(texUrl, item?.imageUrl) : null;
 
         ctx.bindTexture(ctx.TEXTURE_2D, tex ?? fallbackTex);
         ctx.uniform1f(locs.uHasTex, tex ? 1 : 0);
-        ctx.uniform1f(locs.uOpacity, slice?.placement.opacity ?? 1);
-        ctx.uniform1f(locs.uIsSelected, box.id === p.selectedBoxId ? 1 : 0);
+        ctx.uniform1f(locs.uOpacity, placement?.opacity ?? 1);
+        ctx.uniform1f(
+          locs.uIsSelected,
+          faceQuad.key === p.selectedFaceKey ? 1 : 0,
+        );
 
-        const weights = computeProjectiveWeights(box.quad);
-        const u0 = slice ? slice.u0 : 0;
-        const v0 = slice ? slice.v0 : 0;
-        const u1 = slice ? slice.u1 : 1;
-        const v1 = slice ? slice.v1 : 1;
+        const weights = computeProjectiveWeights(faceQuad.quad);
+        const u0 = placement?.flipX ? 1 : 0;
+        const u1 = placement?.flipX ? 0 : 1;
+        const v0 = placement?.flipY ? 1 : 0;
+        const v1 = placement?.flipY ? 0 : 1;
 
         const verts = [
-          // TL (0)
-          { q: box.quad[0], w: weights[0], u: u0, v: v0, lu: 0, lv: 0 },
-          // TR (1)
-          { q: box.quad[1], w: weights[1], u: u1, v: v0, lu: 1, lv: 0 },
-          // BR (2)
-          { q: box.quad[2], w: weights[2], u: u1, v: v1, lu: 1, lv: 1 },
-          // BL (3)
-          { q: box.quad[3], w: weights[3], u: u0, v: v1, lu: 0, lv: 1 },
+          { q: faceQuad.quad[0], w: weights[0], u: u0, v: v0, lu: 0, lv: 0 },
+          { q: faceQuad.quad[1], w: weights[1], u: u1, v: v0, lu: 1, lv: 0 },
+          { q: faceQuad.quad[2], w: weights[2], u: u1, v: v1, lu: 1, lv: 1 },
+          { q: faceQuad.quad[3], w: weights[3], u: u0, v: v1, lu: 0, lv: 1 },
         ];
 
         const order = [0, 1, 2, 0, 2, 3];
@@ -423,15 +415,7 @@ export function QuadWarpCanvas({
 
   useEffect(() => {
     renderRef.current();
-  }, [
-    boxes,
-    placements,
-    itemsById,
-    background,
-    showTestPattern,
-    showEmptyBoxes,
-    selectedBoxId,
-  ]);
+  }, [faces, itemsById, background, showTestPattern, showEmptyFaces, selectedFaceKey]);
 
   return <canvas ref={canvasRef} className={className} />;
 }

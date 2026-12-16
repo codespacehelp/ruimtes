@@ -1,19 +1,18 @@
-import type { BoxDef, ScenePlacement } from "../types";
+import type { Box3D, FacePlacement, ProjectorConfig } from "../types";
 
 export const MAPPING_CHANNEL_NAME = "ruimtes-mapping-live";
 
 export interface LiveMappingState {
   setupId: number | null;
   setupName: string;
-  gridCols: number;
-  gridRows: number;
-  boxes: BoxDef[];
+  projector: ProjectorConfig;
+  boxes: Box3D[];
   sceneId: number | null;
   sceneName: string;
   background: string;
-  placements: ScenePlacement[];
+  placements: FacePlacement[];
   showTestPattern: boolean;
-  selectedBoxId: string | null;
+  selectedFaceKey: string | null;
 }
 
 export type MappingChannelMessage =

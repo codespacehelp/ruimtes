@@ -60,6 +60,14 @@ export interface ItemFilters {
   height: string;
 }
 
+export type BoxFace = "front" | "back" | "left" | "right" | "top";
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface QuadPoint {
   x: number;
   y: number;
@@ -67,32 +75,35 @@ export interface QuadPoint {
 
 export type QuadCorners = [QuadPoint, QuadPoint, QuadPoint, QuadPoint];
 
-export interface BoxDef {
+export interface Box3D {
   id: string;
   label?: string;
-  x: number;
-  y: number;
-  quad: QuadCorners;
+  position: Vec3;
+  rotY: number;
+  faceWarps?: Partial<Record<BoxFace, QuadCorners>>;
+}
+
+export interface ProjectorConfig {
+  position: Vec3;
+  target: Vec3;
+  fov: number;
 }
 
 export interface Setup {
   id: number;
   name: string;
-  gridCols: number;
-  gridRows: number;
-  boxes: BoxDef[];
+  projector: ProjectorConfig;
+  boxes: Box3D[];
   sceneCount?: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface ScenePlacement {
+export interface FacePlacement {
   id: string;
+  boxId: string;
+  face: BoxFace;
   itemId: number;
-  x: number;
-  y: number;
-  spanW: number;
-  spanH: number;
   opacity?: number;
   flipX?: boolean;
   flipY?: boolean;
@@ -103,7 +114,7 @@ export interface Scene {
   setupId: number;
   name: string;
   background: string;
-  placements: ScenePlacement[];
+  placements: FacePlacement[];
   createdAt: string;
   updatedAt: string;
 }
